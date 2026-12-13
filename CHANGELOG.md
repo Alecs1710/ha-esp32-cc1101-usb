@@ -2,8 +2,22 @@
 
 ## Unreleased
 
+- **Back and Forward** in the browser move between the panel's pages (a button, a virtual device, the lists) and close an open dialog. A page can be bookmarked or reloaded.
+- Importing a backup uses Home Assistant's own button and text field: choose a file, or paste the backup.
+
 - Added virtual switches, lights, fans, covers and number sliders built from saved RF buttons. The new **Virtual devices** tab shows estimated state from Home Assistant and physical remotes, with **Sync** to correct it without transmitting.
 - Backups include virtual devices. Button renames update their mappings and deletions flag missing buttons.
+
+## 4.0.2
+
+Checked in a real browser, in the oldest (2025.2) and newest (2026.12) Home Assistant, on a computer and a phone.
+
+- The panel marks the open tab when it is opened from the sidebar.
+- The tabs stay in view while scrolling, and the panel fits phones with a notch.
+- A button's page opens at the top, and going back returns to the same place in the list.
+- Status labels are readable in the light theme, and the import dialog's file chooser is laid out properly.
+- Escape closes a dialog, or only the list open in it. In Home Assistant before 2026, after closing a list with Escape, close the dialog with ✕.
+- Added the MIT license.
 
 ## 4.0.1
 
