@@ -112,7 +112,9 @@ const ES = {
   "“All” also reports signals no code can be read from; buttons saved as a recording need it.": "«All» también muestra las señales sin código legible; hace falta para los botones guardados como grabación.",
   "Backup": "Copia de seguridad", "All remotes, buttons and virtual devices in one file.": "Todos los mandos, botones y dispositivos virtuales en un archivo.", "Export": "Exportar", "Import…": "Importar…",
   "Import a backup": "Importar una copia", "Matching buttons and virtual devices are replaced.": "Se sustituyen los botones y dispositivos virtuales que coincidan.",
-  "Delete remotes and virtual devices missing from the backup": "Eliminar los mandos y dispositivos virtuales que no estén en la copia", "Import": "Importar", "Choose a file.": "Elige un archivo.", "{n} buttons imported.": "{n} botones importados.",
+  "Delete remotes and virtual devices missing from the backup": "Eliminar los mandos y dispositivos virtuales que no estén en la copia", "Import": "Importar", "{n} buttons imported.": "{n} botones importados.",
+  "Choose file…": "Elegir archivo…", "Or paste the backup here": "O pega la copia aquí",
+  "Choose a file or paste a backup.": "Elige un archivo o pega una copia.",
 };
 let spanish = false;
 const t = (text, values = {}) => ((spanish && ES[text]) || text).replace(/\{(\w+)\}/g, (_, k) => values[k] ?? "");
@@ -201,7 +203,6 @@ ha-alert{display:block;margin-bottom:16px}
 .modal .buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:24px;flex-wrap:wrap}
 .modal .buttons .left{margin-inline-end:auto}
 .modal ha-alert{margin:16px 0 0}
-.modal input[type=file]{display:block;width:100%;margin:16px 0;font:inherit;color:inherit}
 .presses{display:flex;gap:12px;justify-content:center;margin:24px 0 16px}
 .presses i{width:20px;height:20px;border-radius:50%;box-sizing:border-box;border:2px solid var(--c-outline)}
 .presses i.on{background:var(--primary-color);border-color:var(--primary-color)}
@@ -219,6 +220,7 @@ class RfRemotesPanel extends HTMLElement {
     this._learn = null; // what is being learned: {key, device, name, listening}
     // On the window: an open list in a dialog's form closes first, and does not let the key get here.
     this._escape = (e) => { if (e.key === "Escape" && !e.defaultPrevented) this._closeModal(); };
+    this._popDialog = () => this._dismissModal();
   }
 
   set hass(hass) {
@@ -232,13 +234,39 @@ class RfRemotesPanel extends HTMLElement {
   get hass() { return this._hass; }
   set narrow(n) { const changed = this._narrow !== n; this._narrow = n; if (changed && this._ready) this._render(); }
   set route(r) {
+    const changed = this._route?.path !== r?.path || this._route?.prefix !== r?.prefix;
     this._route = r;
-    const tab = this._tabFromRoute();
-    if (this._ready && tab !== this._tab) { this._tab = tab; this._editing = null; this._listScroll = 0; this._render(); }
+    if (changed) {
+      if (this._modalEl) this._dismissModal();
+      this._showRoute();
+    }
   }
-  _tabFromRoute() {
-    const seg = (this._route?.path || "").split("/").filter(Boolean)[0];
-    return TABS.some(([x]) => x === seg) ? seg : "remotes";
+  // Home Assistant may supply the route before the first overview.
+  _showRoute() {
+    const path = this._route?.path || "";
+    const [tab, page, encoded, ...extra] = path.split("/").filter(Boolean);
+    this._tab = TABS.some(([x]) => x === tab) ? tab : "remotes";
+    if (!this._ready || !this._data) { this._render(); return; }
+
+    let id, editor = null;
+    try { if (encoded) id = decodeURIComponent(encoded); } catch { /* malformed link */ }
+    if (!extra.length && tab === "remotes" && page === "button" && id) {
+      const b = this._button(id);
+      if (b) editor = { key: id, draft: { name: b.name, device: this._deviceOf(id), send_mode: b.send_mode, ...(b.repeats ? { repeats: b.repeats } : {}) } };
+    } else if (!extra.length && tab === "virtual") {
+      if (page === "new" && !encoded) editor = { key: t("Add virtual device"), draft: { name: "", type: "switch", delay_ms: 600 } };
+      if (page === "device" && id) {
+        const v = this._data.virtual?.find((item) => item.id === id);
+        if (v) editor = { key: v.name, id, draft: JSON.parse(JSON.stringify(v.config)) };
+      }
+    }
+    // A data refresh on the same page must not overwrite edits in progress.
+    if (!editor || this._editing?.path !== path) this._editing = editor && { ...editor, path };
+    if (this._route && !editor && (page || tab !== this._tab)) {
+      this._navigate(this._tab, true);
+      return;
+    }
+    this._render();
   }
   _update() { return this._hass?.states?.[this._data?.status.update_entity]; }
 
@@ -248,7 +276,7 @@ class RfRemotesPanel extends HTMLElement {
     this._root = el("div", { style: "height:100%" });
     this.shadowRoot.append(this._root);
     try { await loadHaElements(); } catch (e) { console.warn("RF: could not preload Home Assistant's controls", e); }
-    this._tab = this._tabFromRoute();
+    this._tab ||= "remotes";
     this._ready = true;
     this._hass.connection.addEventListener("ready", () => { if (this.isConnected) this._connect(); });
     await this._connect();
@@ -257,7 +285,7 @@ class RfRemotesPanel extends HTMLElement {
   disconnectedCallback() {
     clearTimeout(this._retry);
     this._disconnect();
-    if (this._learn) this._closeModal();
+    this._dismissModal();
   }
   _disconnect() { const unsub = this._unsub; this._unsub = null; unsub?.()?.catch?.(() => {}); }
   // Reads everything and follows the changes. Tries again until the integration answers.
@@ -274,7 +302,7 @@ class RfRemotesPanel extends HTMLElement {
       this._data = null;
       this._retry = setTimeout(() => { if (this.isConnected) this._connect(); }, 3000);
     }
-    this._render();
+    this._showRoute();
   }
   _message(command, values) { return { type: `${DOMAIN}/${command}`, ...(this._entry ? { entry_id: this._entry } : {}), ...values }; }
   // Home Assistant rejects with plain objects, {code, message} or (connection lost) {error: {code, message}}:
@@ -306,7 +334,8 @@ class RfRemotesPanel extends HTMLElement {
     else if (!this._data) return;
     else if (what === "virtual") {
       this._data.virtual = data;
-      if (this._tab === "virtual" && !this._editing && !this._body?.querySelector?.("input[type=range]:active")) this._render();
+      if (this._tab === "virtual" && this._editing?.id && !data.some((v) => v.id === this._editing.id)) this._showRoute();
+      else if (this._tab === "virtual" && !this._editing && !this._body?.querySelector?.("input[type=range]:active")) this._render();
     }
     else if (what === "status") { this._data.status = data; this._drawStatus(); this._drawBanners(); }
     else if (what === "learning") { this._data.learning = data; if (this._learn?.listening) this._drawLearn(); }
@@ -321,11 +350,8 @@ class RfRemotesPanel extends HTMLElement {
   // Buttons changed, here or elsewhere. An open button page stays as it is, with what is being typed in it.
   async _refresh() {
     try { this._data = await this.ws("get"); } catch { return; }
-    if (this._tab === "virtual") { this._render(); return; }
-    if (this._editing && this._button(this._editing.key)) return;
-    const closed = this._editing;
-    this._editing = null;
-    if (closed || this._tab === "remotes") this._render(); else this._drawSignals();
+    if (this._tab === "remotes" && this._editing && (this._saving === this._editing || this._button(this._editing.key))) return;
+    if (this._tab === "remotes" || this._tab === "virtual") this._showRoute(); else this._drawSignals();
   }
   _lightUp(key) {
     const item = this._items.get(key);
@@ -342,20 +368,12 @@ class RfRemotesPanel extends HTMLElement {
     if (!this._ready) return;
     const prefix = this._route?.prefix || "/rf-remotes";
     const ed = this._editing;
-    // Home Assistant keeps how far a page was scrolled in the history. A button's page starts at the top, and closing it
-    // goes back to the same place in the list.
-    if (!!ed !== !!this._wasEditing) {
-      const scrollPosition = this._listScroll || 0;
-      this._listScroll = ed ? history.state?.scrollPosition : 0;
-      history.replaceState({ ...history.state, scrollPosition: ed ? 0 : scrollPosition }, "");
-      this._wasEditing = !!ed;
-    }
-    // The route is made here: opened from the sidebar its path is empty, and no tab would be marked as open.
+    // The tab bar only needs the list part of a deep link.
     const page = this._follow(el("hass-tabs-subpage", {
       ".hass": this._hass, ".narrow": !!this._narrow, ".route": { prefix, path: "/" + this._tab },
       // A button's page has its name instead of the tabs.
       ".tabs": ed ? [{ path: prefix, name: ed.key }] : TABS.map(([path, name, iconPath]) => ({ path: `${prefix}/${path}`, name: t(name), iconPath })),
-      ".mainPage": !ed, ".backCallback": ed ? () => this._open(null) : undefined,
+      ".mainPage": !ed, ".backCallback": ed ? () => this._backToList() : undefined,
     }));
     const virtual = this._tab === "virtual";
     if (ed && (!virtual || ed.id)) page.append(el("div", { slot: "toolbar-icon", class: "toolbar-icons" },
@@ -401,9 +419,33 @@ class RfRemotesPanel extends HTMLElement {
     const s = this._data.status, number = (v) => v.split(".").reduce((n, x) => n * 1000 + (parseInt(x, 10) || 0), 0);
     return !!s.firmware && number(s.firmware) < number(s.firmware_latest);
   }
-  _navigate(tab) {
-    history.pushState(null, "", `${this._route?.prefix || "/rf-remotes"}/${tab}`);
-    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+  _navigate(path, replace = false) {
+    const url = (this._route?.prefix || "/rf-remotes") + "/" + path;
+    const state = { ...history.state };
+    // Reuse a dialog's entry instead of racing an asynchronous back().
+    const dialog = this._modalEl && state.rfDialog;
+    if (this._modalEl) this._dismissModal();
+    delete state.rfDialog;
+    const editor = path.includes("/");
+    const fromList = editor && (replace ? state.rfFromList === this._route.path : !this._editing && path.startsWith(this._tab + "/"));
+    if (fromList) {
+      state.rfFromList = "/" + path;
+      if (!replace) state.rfListScroll = state.scrollPosition ?? 0;
+    } else {
+      delete state.rfFromList;
+      delete state.rfListScroll;
+    }
+    // Back restores the list entry's own scroll position. A replacement needs its saved copy.
+    if (!replace) state.scrollPosition = 0;
+    else if (!editor && this._route?.path?.split("/").some(Boolean)) state.scrollPosition = history.state?.rfListScroll ?? 0;
+    if (dialog) replace = true;
+    if (replace) history.replaceState(state, "", url);
+    else history.pushState(state, "", url);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace } }));
+  }
+  _backToList() {
+    if (history.state?.rfFromList === this._route?.path && this._editing) history.back();
+    else this._navigate(this._tab, true);
   }
 
   // ---------------------------------------------------------------- building blocks
@@ -412,7 +454,7 @@ class RfRemotesPanel extends HTMLElement {
   _alert(type, text, action) {
     return el("ha-alert", { "alert-type": type }, text, action ? el("div", { class: "alert-action" }, el("ha-button", { size: "s", onclick: action[1] }, action[0])) : null);
   }
-  _form(schema, data, onChange) {
+  _form(schema, data, onChange = () => {}) {
     const f = this._follow(el("ha-form", { ".hass": this._hass, ".data": data, ".schema": schema, ".computeLabel": (s) => s.label ?? s.name, ".computeHelper": (s) => s.helper }));
     f.addEventListener("value-changed", (ev) => { ev.stopPropagation(); f.data = ev.detail.value; onChange(ev.detail.value); });
     return f;
@@ -429,14 +471,26 @@ class RfRemotesPanel extends HTMLElement {
     return el("div", { class: "kv" }, rows.filter(Boolean).map(([label, ...value]) => el("div", { class: "row" }, el("span", { text: label }), el("span", { class: "value" }, value))));
   }
   _modal(title, ...content) {
-    this._closeModal();
+    // All steps of one dialog (including learning and its result) share an entry.
+    const reuse = this._modalEl && history.state?.rfDialog;
+    this._dismissModal();
+    if (!reuse) history.pushState({ ...history.state, rfDialog: true }, "");
+    window.addEventListener("popstate", this._popDialog);
     this._modalEl = el("div", { class: "modal" },
       el("div", { class: "box", role: "dialog" }, el("div", { class: "top" }, el("h2", { text: title }), this._icon(MDI.close, t("Close"), () => this._closeModal())), ...content.filter(Boolean)));
     this.shadowRoot.append(this._modalEl);
     window.addEventListener("keydown", this._escape);
   }
-  // Closing the learn dialog also stops listening.
-  _closeModal() {
+  _closeModal(after) {
+    const back = this._modalEl && history.state?.rfDialog;
+    this._dismissModal();
+    if (!back) return after?.();
+    // A confirmation can delete the current page. Finish the pop before changing its URL.
+    if (after) window.addEventListener("popstate", () => after(), { once: true });
+    history.back();
+  }
+  _dismissModal() {
+    window.removeEventListener("popstate", this._popDialog);
     window.removeEventListener("keydown", this._escape);
     this._modalEl?.remove();
     this._modalEl = null;
@@ -446,7 +500,7 @@ class RfRemotesPanel extends HTMLElement {
   }
   _cancel(label = t("Cancel")) { return el("ha-button", { appearance: "plain", onclick: () => this._closeModal() }, label); }
   _confirm(title, text, label, work) {
-    this._modal(title, el("p", { text }), el("div", { class: "buttons" }, this._cancel(), el("ha-button", { variant: "danger", onclick: () => { this._closeModal(); work(); } }, label)));
+    this._modal(title, el("p", { text }), el("div", { class: "buttons" }, this._cancel(), el("ha-button", { variant: "danger", onclick: () => this._closeModal(work) }, label)));
   }
   _deviceField() {
     return { name: "device", label: t("Remote"), helper: t("Choose a remote or type a new name"), required: true,
@@ -563,21 +617,19 @@ class RfRemotesPanel extends HTMLElement {
     return el("div", { class: "buttons virtual-controls" }, controls);
   }
   _editVirtual(v) {
-    const draft = v ? JSON.parse(JSON.stringify(v.config)) : { name: "", type: "switch", delay_ms: 600 };
-    this._editing = { key: v?.name || t("Add virtual device"), id: v?.id, draft };
-    this._render();
+    this._navigate(v ? "virtual/device/" + encodeURIComponent(v.id) : "virtual/new");
   }
   async _saveVirtual() {
     const { id, draft } = this._editing;
     // Deleted optional buttons appear as blank choices. Saving accepts leaving them unmapped.
     const config = JSON.parse(JSON.stringify(draft, (key, value) => value === null ? undefined : value));
     const values = { config, ...(id ? { replacing_id: id } : {}) };
-    if (await this._do(() => this.ws("virtual/save", values), t("Saved."), this._notSaved)) this._open(null);
+    if (await this._do(() => this.ws("virtual/save", values), t("Saved."), this._notSaved) && this._editing?.draft === draft) this._backToList();
   }
   _deleteVirtual() {
     const { id, key } = this._editing;
     this._confirm(t("Delete {name}?", { name: key }), t("Its entity is deleted too. Automations that use it stop working."), t("Delete"), async () => {
-      if (await this._do(() => this.ws("virtual/delete", { virtual_id: id }), t("Deleted."))) this._open(null);
+      if (await this._do(() => this.ws("virtual/delete", { virtual_id: id }), t("Deleted.")) && this._editing?.id === id) this._navigate("virtual", true);
     });
   }
   _choice(label, options, value, change) {
@@ -644,9 +696,7 @@ class RfRemotesPanel extends HTMLElement {
 
   // ---------------------------------------------------------------- one button
   _open(key) {
-    const b = key && this._button(key);
-    this._editing = b ? { key, draft: { name: b.name, device: this._deviceOf(key), send_mode: b.send_mode, ...(b.repeats ? { repeats: b.repeats } : {}) } } : null;
-    this._render();
+    this._navigate("remotes/button/" + encodeURIComponent(key));
   }
   _buttonPage() {
     const ed = this._editing, b = this._button(ed.key);
@@ -682,14 +732,24 @@ class RfRemotesPanel extends HTMLElement {
   // After a change made on the button's own page: draws it again, keeping what is being typed.
   async _reread() {
     this._data = await this.ws("get");
-    if (this._editing && !this._button(this._editing.key)) this._editing = null;
-    this._render();
+    this._showRoute();
   }
   async _saveButton() {
-    const { key, draft } = this._editing;
+    const editor = this._editing, { key, draft } = editor;
     if (!this._named(draft)) return;
     const change = { key, name: draft.name, device: draft.device, repeats: draft.repeats || null, send_mode: draft.send_mode };
-    if (await this._do(() => this.ws("button/edit", change), t("Saved."), this._notSaved)) { this._editing = null; await this._reread(); }
+    // A buttons event can arrive before the edit response tells us the new key.
+    this._saving = editor;
+    try {
+      const result = await this._do(() => this.ws("button/edit", change), t("Saved."), this._notSaved);
+      if (!result) return;
+      this._data = await this.ws("get");
+      if (this._editing !== editor) return;
+      if (result.key && result.key !== key) this._navigate("remotes/button/" + encodeURIComponent(result.key), true);
+      else this._backToList();
+    } finally {
+      this._saving = null;
+    }
   }
   _deleteButton(key) {
     this._confirm(t("Delete {name}?", { name: key }), t("Its entity is deleted too. Automations that use it stop working."), t("Delete"),
@@ -706,8 +766,13 @@ class RfRemotesPanel extends HTMLElement {
       el("div", { class: "buttons" }, this._cancel(), el("ha-button", { onclick: () => { if (this._named(names)) start(); } }, t("Next"))));
   }
   async _listen(learn, minRssi) {
+    const dialog = this._modalEl, path = this._route?.path;
     const r = await this._do(() => this.ws("learn/start", { ...(learn.key ? { key: learn.key } : {}), ...(minRssi ? { min_rssi: minRssi } : {}) }));
     if (!r) return;
+    if (dialog !== this._modalEl || path !== this._route?.path || !this.isConnected) {
+      if (!this._learn) this.ws("learn/stop").catch(() => {});
+      return;
+    }
     this._data.learning = null; // so that opening this dialog over the previous one does not stop what just started
     this._modal(t("Learn {name}", { name: learn.name }), this._learnBox = el("div"));
     this._data.learning = r;
@@ -745,9 +810,14 @@ class RfRemotesPanel extends HTMLElement {
     button.disabled = true;
     learn.listening = false; // what is heard meanwhile changes nothing here
     const r = await this._do(() => this.ws("learn/save", key ? {} : { device, name }), null, this._notSaved);
+    if (this._learn !== learn) {
+      if (!r && !this._learn) this.ws("learn/stop").catch(() => {});
+      return;
+    }
     if (!r) { learn.listening = true; this._drawLearn(); return; }
     this._data.learning = null; // saving also stopped listening
     if (this._editing) await this._reread();
+    if (this._learn !== learn) return;
     this._modal(t("Saved."), el("p", { text: t("{name} is saved. Try it: does the right thing happen?", { name: r.key }) }),
       el("div", { class: "buttons" }, this._sendButton({ key: r.key }, { label: t("Try it"), class: "left", size: undefined }),
         el("ha-button", { appearance: "plain", onclick: () => this._learnDialog(key ? { key } : { device }) }, key ? t("Learn again") : t("Learn another")),
@@ -832,8 +902,8 @@ class RfRemotesPanel extends HTMLElement {
   _installDialog() {
     const s = this._data.status;
     const install = () => {
-      this._closeModal();
       if (this._tab !== "radio") this._navigate("radio");
+      else this._closeModal();
       this._do(() => this._hass.callService("update", "install", { entity_id: s.update_entity }), t("The firmware is installed."), t("Not installed: {error}", { error: "{error}" }));
     };
     this._modal(t("Install firmware {version}?", { version: s.firmware_latest }),
@@ -848,19 +918,36 @@ class RfRemotesPanel extends HTMLElement {
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
   _importDialog() {
-    const file = el("input", { type: "file", accept: ".json,application/json" });
-    let replace = false;
+    const file = el("input", { type: "file", accept: ".json,application/json", style: "display:none" });
+    const name = el("div", { class: "hint", style: "overflow-wrap:anywhere" });
+    const form = this._form([
+      { name: "content", label: t("Or paste the backup here"), selector: { text: { multiline: true } } },
+      { name: "replace", label: t("Delete remotes and virtual devices missing from the backup"), selector: { boolean: {} } },
+    ], { content: "", replace: false });
     const go = async () => {
-      if (!file.files?.length) { this._toast(t("Choose a file.")); return; }
-      const content = await file.files[0].text();
+      const { content, replace = false } = form.data;
+      if (!content?.trim()) { this._toast(t("Choose a file or paste a backup.")); return; }
       const r = await this._do(() => this.ws("import", { content, replace }));
       if (!r) return;
       this._closeModal();
       this._toast(t("{n} buttons imported.", { n: r.count }));
     };
+    const submit = el("ha-button", { onclick: go }, t("Import"));
+    file.addEventListener("change", async () => {
+      const selected = file.files?.[0];
+      if (!selected) return;
+      submit.disabled = true;
+      const content = await this._do(() => selected.text());
+      if (file.files[0] !== selected) return;
+      submit.disabled = false;
+      if (content === null) return;
+      name.textContent = selected.name;
+      form.data = { ...form.data, content };
+    });
     this._modal(t("Import a backup"), el("p", { text: t("Matching buttons and virtual devices are replaced.") }), file,
-      this._form([{ name: "replace", label: t("Delete remotes and virtual devices missing from the backup"), selector: { boolean: {} } }], { replace }, (v) => { replace = !!v.replace; }),
-      el("div", { class: "buttons" }, this._cancel(), el("ha-button", { onclick: go }, t("Import"))));
+      el("ha-button", { appearance: "plain", onclick: () => file.click() },
+        el("ha-svg-icon", { slot: "start", ".path": MDI.sent }), t("Choose file…")),
+      name, form, el("div", { class: "buttons" }, this._cancel(), submit));
   }
 }
 

@@ -33,18 +33,55 @@ const overview = () => ({
 });
 const heard = (more) => ({ ok: false, frames: 0, presses: 0, codes: [], reason: "nothing", other: null, why: "no signal was received", rolling: false, recording: false, same: [], min_rssi: -60, ...more });
 
-async function open(tab, { language = "en", data = overview(), answers = {} } = {}) {
+function fakeHistory(path, dispatch) {
+  const entries = [{ path, state: { scrollPosition: 42, ha: "keep" } }];
+  let index = 0;
+  function go(delta) {
+    if (!entries[index + delta]) return;
+    index += delta;
+    dispatch({ type: "popstate", state: entries[index].state });
+  }
+  return {
+    get state() { return entries[index].state; },
+    get path() { return entries[index].path; },
+    get length() { return entries.length; },
+    pushState(state, _, url = this.path) {
+      entries.splice(index + 1, Infinity, { path: url, state: structuredClone(state) });
+      index++;
+    },
+    replaceState(state, _, url = this.path) { entries[index] = { path: url, state: structuredClone(state) }; },
+    back() { go(-1); },
+    forward() { go(1); },
+  };
+}
+
+async function open(tab, { language = "en", data = overview(), answers = {}, prefix = "/rf-remotes" } = {}) {
   let Panel;
-  const calls = [], toasts = [];
+  const calls = [], toasts = [], listeners = new Map();
+  const dispatch = (event) => {
+    for (const [fn, once] of [...(listeners.get(event.type) || [])]) {
+      if (once) listeners.get(event.type).delete(fn);
+      fn(event);
+    }
+  };
+  const history = fakeHistory(prefix + "/" + tab, dispatch);
   const sandbox = { console, setTimeout, clearTimeout, HTMLElement: Node, CustomEvent: class { constructor(type, o) { Object.assign(this, { type }, o); } },
-    document: { createElement: (x) => new Node(x) }, customElements: { get: () => class {}, define: (_, c) => { Panel = c; } }, history: { pushState() {}, replaceState() {} }, addEventListener() {}, removeEventListener() {} };
+    document: { createElement: (x) => new Node(x) }, customElements: { get: () => class {}, define: (_, c) => { Panel = c; } },
+    history, dispatchEvent: dispatch,
+    addEventListener(type, fn, options) {
+      if (!listeners.has(type)) listeners.set(type, new Map());
+      listeners.get(type).set(fn, options?.once);
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); } };
   sandbox.window = sandbox;
-  sandbox.dispatchEvent = () => {};
   vm.runInNewContext(SOURCE, sandbox);
   const p = new Panel();
   let push;
   p.addEventListener("hass-notification", (e) => toasts.push(e.detail.message));
-  p.route = { prefix: "/rf-remotes", path: `/${tab}` };
+  const route = () => { p.route = { prefix, path: history.path.slice(prefix.length) }; };
+  sandbox.addEventListener("location-changed", route);
+  sandbox.addEventListener("popstate", route);
+  route();
   p.hass = { language, states: {}, connected: true, callService: async (...a) => { calls.push(a); },
     connection: { addEventListener() {}, subscribeMessage: async (f) => { push = f; return async () => {}; } },
     callWS: async ({ type, entry_id, ...m }) => {
@@ -52,17 +89,170 @@ async function open(tab, { language = "en", data = overview(), answers = {} } = 
       calls.push([command, m]);
       const answer = { get: data, send: { confirmed: true }, "signal/send": { confirmed: true }, "learn/start": heard(), "learn/save": { key: "Fan - New" }, export: { content: "{}" },
         "radio/get": { schema: [{ name: "port", required: true, default: "COM7", selector: {} }, { name: "repeats", required: true, default: 6, selector: {} }] }, ...answers }[command];
+      if (typeof answer === "function") return answer(m);
       if (answer instanceof Error) throw { code: "home_assistant_error", message: answer.message };
       return structuredClone(answer);
     } };
   await settle();
   const all = () => [...p.shadowRoot.all()].filter((n) => !n.removed);
-  return { p, calls, toasts, push: (e) => push(e), all,
+  return { p, calls, toasts, history, dispatch, push: (e) => push(e), all,
     page: () => p._body.text, modal: () => p._modalEl?.text,
     find: (tag, text, root = p.shadowRoot) => [...root.all()].find((n) => n.tag === tag && (n.text.trim() === text || n.label === text)),
     last: (command) => calls.filter(([c]) => c === command).at(-1)?.[1] };
 }
 const settle = () => new Promise((r) => setTimeout(r, 5));
+
+const backArrow = (x) => x.all().find((node) => node.tag === "hass-tabs-subpage").backCallback();
+
+test("a button has its own URL and history preserves the list scroll and HA fields", async () => {
+  const key = "Fan - A/B #1% á", data = overview();
+  data.devices[1].buttons.push(button(key));
+  const x = await open("remotes", { data, prefix: "/custom" });
+  const h = x.history;
+  x.p._open(key);
+  assert.equal(h.path, "/custom/remotes/button/" + encodeURIComponent(key));
+  assert.equal(h.length, 2);
+  assert.equal(h.state.ha, "keep");
+  assert.equal(h.state.scrollPosition, 0);
+  assert.equal(x.p._editing.key, key);
+  h.back();
+  assert.equal(h.path, "/custom/remotes");
+  assert.equal(x.p._editing, null);
+  assert.equal(h.state.scrollPosition, 42);
+  h.forward();
+  assert.equal(x.p._editing.key, key);
+  backArrow(x);
+  assert.equal(h.path, "/custom/remotes");
+  assert.equal(h.state.scrollPosition, 42);
+  h.forward();
+  assert.equal(x.p._editing.key, key);
+});
+
+test("Home Assistant route changes open and close a button without pushing history", async () => {
+  const x = await open("remotes");
+  x.p.route = { prefix: "/rf-remotes", path: "/remotes/button/Fan%20-%20Light" };
+  assert.match(x.page(), /Codes.*Details/);
+  x.p.route = { prefix: "/rf-remotes", path: "/remotes" };
+  assert.equal(x.p._editing, null);
+  assert.equal(x.history.length, 1);
+});
+
+test("a deep link waits for data and the arrow replaces it with the list", async () => {
+  const x = await open("remotes/button/Fan%20-%20Light");
+  assert.equal(x.p._editing.key, "Fan - Light");
+  backArrow(x);
+  assert.equal(x.history.path, "/rf-remotes/remotes");
+  assert.equal(x.history.length, 1);
+  assert.equal(x.history.state.ha, "keep");
+  assert.equal(x.p._editing, null);
+  for (const path of ["remotes/button/missing", "remotes/button/%bad", "virtual/device/missing"]) {
+    const y = await open(path);
+    assert.equal(y.history.path, "/rf-remotes/" + path.split("/")[0]);
+    assert.equal(y.history.length, 1);
+    assert.equal(y.p._editing, null);
+  }
+});
+
+test("new and existing virtual devices can be reached with Back, Forward and reload", async () => {
+  const config = { type: "switch", name: "Desk", power: { toggle: "Fan - Light" } };
+  const v = { id: "desk/1", name: config.name, type: config.type, config, state: {} };
+  const data = { ...overview(), virtual: [v] };
+  const x = await open("virtual", { data });
+  await x.find("button", "Add virtual device").click();
+  assert.equal(x.history.path, "/rf-remotes/virtual/new");
+  x.history.back();
+  assert.equal(x.p._editing, null);
+  x.history.forward();
+  assert.match(x.page(), /Attach to remote/);
+  backArrow(x);
+  await x.find("ha-icon-button", "Edit").click();
+  assert.equal(x.history.path, "/rf-remotes/virtual/device/desk%2F1");
+  const y = await open("virtual/device/desk%2F1", { data });
+  assert.equal(y.p._editing.id, v.id);
+  y.push({ what: "virtual", data: [] });
+  assert.equal(y.history.path, "/rf-remotes/virtual");
+  assert.equal(y.p._editing, null);
+});
+
+test("a rename replaces the editor URL even if the buttons event arrives first", async () => {
+  const data = overview(), key = "Fan - Dim/2";
+  const x = await open("remotes", { data, answers: { "button/edit": async () => {
+    data.devices[1].buttons[0] = button(key);
+    x.push({ what: "buttons" });
+    await settle();
+    return { key };
+  } } });
+  x.p._open("Fan - Light");
+  await x.find("button", "Save").click();
+  assert.equal(x.history.path, "/rf-remotes/remotes/button/" + encodeURIComponent(key));
+  assert.equal(x.history.length, 2);
+  assert.equal(x.p._editing.key, key);
+  backArrow(x);
+  assert.equal(x.history.path, "/rf-remotes/remotes");
+  assert.equal(x.history.state.scrollPosition, 42);
+});
+
+test("Back dismisses a dialog without leaving the editor, and Escape pops only once", async () => {
+  const x = await open("remotes");
+  x.p._open("Fan - Light");
+  const url = x.history.path;
+  x.p._deleteButton("Fan - Light");
+  assert.equal(x.history.path, url);
+  assert.equal(x.history.state.rfDialog, true);
+  x.history.back();
+  assert.equal(x.modal(), undefined);
+  assert.equal(x.p._editing.key, "Fan - Light");
+  x.p._deleteButton("Fan - Light");
+  x.dispatch({ type: "keydown", key: "Escape" });
+  assert.equal(x.modal(), undefined);
+  assert.equal(x.history.state.rfDialog, undefined);
+  assert.equal(x.history.path, url);
+  x.history.back();
+  assert.equal(x.p._editing, null);
+});
+
+test("opening the sidebar replaces its empty path and keeps the list scroll", async () => {
+  const x = await open("");
+  assert.equal(x.history.path, "/rf-remotes/remotes");
+  assert.equal(x.history.length, 1);
+  assert.equal(x.history.state.scrollPosition, 42);
+});
+
+test("Back during a pending learning request prevents the dialog from reopening", async () => {
+  let finish;
+  const x = await open("remotes", { answers: { "learn/start": () => new Promise((resolve) => { finish = resolve; }) } });
+  x.p._learnDialog({});
+  const pending = x.p._listen({ device: "Fan", name: "Example" });
+  x.history.back();
+  finish(heard());
+  await pending;
+  assert.equal(x.modal(), undefined);
+  assert.equal(x.history.state.rfDialog, undefined);
+  assert.equal(x.calls.at(-1)[0], "learn/stop");
+});
+
+test("closing a dialog leaves a newer history entry alone", async () => {
+  const x = await open("remotes");
+  x.p._learnDialog({});
+  x.history.pushState({ ha: "new" }, "", "/elsewhere");
+  await x.find("ha-icon-button", "Close", x.p._modalEl).click();
+  assert.equal(x.history.path, "/elsewhere");
+  assert.equal(x.modal(), undefined);
+});
+
+test("switching dialogs uses one entry and navigation consumes it", async () => {
+  const x = await open("remotes");
+  x.p._learnDialog({});
+  x.p._installDialog();
+  assert.equal(x.history.length, 2);
+  await x.find("ha-button", "Install").click();
+  assert.equal(x.history.path, "/rf-remotes/radio");
+  assert.equal(x.history.state.rfDialog, undefined);
+  assert.equal(x.modal(), undefined);
+  x.history.back();
+  assert.equal(x.history.path, "/rf-remotes/remotes");
+  assert.equal(x.history.state.rfDialog, undefined);
+});
 
 test("remotes are listed with what is wrong with them", async () => {
   const x = await open("remotes");
@@ -174,7 +364,7 @@ test("radio: status, settings and firmware", async () => {
   assert.match(x.page(), /not connected \(COM7\).*Not connected/);
 });
 
-test("renaming, deleting and importing ask first", async () => {
+test("renaming and deleting ask first", async () => {
   const x = await open("remotes");
   x.p._renameDevice("Fan");
   x.all().find((n) => n.tag === "ha-form").type({ name: "Ceiling" });
@@ -184,9 +374,47 @@ test("renaming, deleting and importing ask first", async () => {
   assert.equal(x.last("device/delete"), undefined);
   await x.find("ha-button", "Delete", x.p._modalEl).click();
   assert.equal(x.last("device/delete").device, "Fan");
-  x.p._importDialog();
+});
+
+test("import accepts pasted text and rejects an empty field", async () => {
+  const x = await open("radio", { answers: { import: { count: 2 } } });
+  await x.find("ha-button", "Import…").click();
+  const form = x.find("ha-form", "", x.p._modalEl);
+  assert.equal(form.schema[0].label, "Or paste the backup here");
+  assert.equal(form.schema[0].selector.text.multiline, true);
   await x.find("ha-button", "Import").click();
-  assert.ok(x.toasts.includes("Choose a file."));
+  assert.ok(x.toasts.includes("Choose a file or paste a backup."));
+  assert.equal(x.last("import"), undefined);
+  form.type({ content: '{"version":2}', replace: true });
+  await x.find("ha-button", "Import").click();
+  assert.deepEqual({ ...x.last("import") }, { content: '{"version":2}', replace: true });
+  assert.equal(x.modal(), undefined);
+});
+
+test("Choose file fills the editable backup field and keeps Replace", async () => {
+  const x = await open("radio", { answers: { import: { count: 1 } } });
+  x.p._importDialog();
+  const modal = x.p._modalEl, file = x.find("input", "", modal), form = x.find("ha-form", "", modal);
+  assert.equal(file.attrs.type, "file");
+  assert.equal(file.attrs.accept, ".json,application/json");
+  assert.equal(file.attrs.style, "display:none");
+  const choose = x.find("ha-button", "Choose file…", modal);
+  assert.equal(choose.attrs.appearance, "plain");
+  assert.equal(x.find("ha-svg-icon", "", choose).attrs.slot, "start");
+  let clicked = false;
+  file.addEventListener("click", () => { clicked = true; });
+  await choose.click();
+  assert.ok(clicked);
+  form.type({ content: "", replace: true });
+  file.files = [{ name: "example.json", text: async () => '{"version":1}' }];
+  file.dispatchEvent({ type: "change" });
+  await settle();
+  assert.ok(x.modal().includes("example.json"));
+  assert.equal(form.data.content, '{"version":1}');
+  assert.equal(form.data.replace, true);
+  form.type({ ...form.data, content: '{"version":2}' });
+  await x.find("ha-button", "Import").click();
+  assert.deepEqual({ ...x.last("import") }, { content: '{"version":2}', replace: true });
 });
 
 test("when the integration does not answer, the page says why", async () => {
