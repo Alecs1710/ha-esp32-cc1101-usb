@@ -11,6 +11,7 @@ import pathlib
 import shutil
 import sys
 import tempfile
+import traceback
 
 from esp32 import Esp32, changing, old_store
 
@@ -107,7 +108,8 @@ async def scenario(hass, esp):
     if failures:
         return
     hub = hass.data[DOMAIN][ENTRY]
-    entities, devices = er.async_get(hass), dr.async_get(hass)
+    entities = er.async_get(hass)
+    devices = lambda: {d.name: d for d in dr.async_entries_for_config_entry(dr.async_get(hass), ENTRY)}
     sent = lambda: [c.get("code") for c in esp.sent]
     state = lambda entity: (s := hass.states.get(entity)) and s.state
 
@@ -240,8 +242,9 @@ async def scenario(hass, esp):
     await ws("rf/device/rename", device="Desk", name="Office")
     await hass.async_block_till_done()
     check("a renamed device keeps its entities", all(state(e) not in (None, "unavailable") for e in ("button.desk_on", "sensor.desk_last_button_pressed")), hass.states.async_all())
-    names = {d.name for d in devices.devices.values()}
-    check("and there is one device of it", "Office" in names and "Desk" not in names, names)
+    transceiver = next(d for d in devices().values() if (DOMAIN, ENTRY) in d.identifiers)
+    check("and there is one device of it", set(devices()) == {"Blind", "Ceiling", "Empty", "Fan", "Gate", "Office", transceiver.name}, set(devices()))
+    check("connected through the transceiver", all(d.via_device_id == transceiver.id for d in devices().values() if d.id != transceiver.id), devices())
     await hear(0xA5170F3A3, bits=36)
     check("its sensor still follows it", state("sensor.desk_last_button_pressed").startswith("On"), state("sensor.desk_last_button_pressed"))
     await ws("rf/button/delete", key="Gate - On")
@@ -250,8 +253,7 @@ async def scenario(hass, esp):
     entities.async_remove("button.gate_old")
     await hass.async_block_till_done()
     check("deleting the entity in Home Assistant deletes the button", "Gate - Old" not in hub.saved, list(hub.saved))
-    device = next(d for d in devices.devices.values() if hub.device_ident("Gate") in d.identifiers)
-    await ws("config/device_registry/remove_config_entry", config_entry_id=ENTRY, device_id=device.id)
+    await ws("config/device_registry/remove_config_entry", config_entry_id=ENTRY, device_id=devices()["Gate"].id)
     await hass.async_block_till_done()
     check("deleting the device in Home Assistant deletes the remote", "Gate" not in hub.devices(), hub.devices())
 
@@ -268,10 +270,14 @@ async def scenario(hass, esp):
     await ws("rf/signal/send", signal=s["id"])
     check("saved as a button, and sent again", sent() == [0xABCDEF] * 2, sent())
     export = (await ws("rf/export"))["content"]
+    await ws("rf/signal/save", signal=s["id"], device="Fan", name="Extra")
+    await ws("rf/signal/save", signal=s["id"], device="Extra", name="Extra")
+    before = {e.entity_id: e.id for e in er.async_entries_for_config_entry(entities, ENTRY) if "extra" not in e.entity_id}
     await ws("rf/import", content=export, replace=True)
     await hass.async_block_till_done()
     check("export and import give the same", json.loads((await ws("rf/export"))["content"])["buttons"] == json.loads(export)["buttons"])
-    check("with working entities", all(state(e) not in (None, "unavailable") for e in ("button.door_bell", "button.blind_up")), hass.states.async_all("button"))
+    after = {e.entity_id: e.id for e in er.async_entries_for_config_entry(entities, ENTRY)}
+    check("and keep the entities", after == before and all(state(e) not in (None, "unavailable") for e in ("button.door_bell", "button.desk_on")), (before, after))
     said = await fails(ws("rf/import", content="{}"))
     check("something else is refused", "not an export" in said, said)
 
@@ -335,9 +341,10 @@ async def main():
         await hass.async_block_till_done()
         try:
             await scenario(hass, esp)
-        finally:
-            await hass.async_stop(force=True)
-            task.cancel()
+        except Exception:
+            check("the whole test could run", False, traceback.format_exc())
+        await hass.async_stop(force=True)
+        task.cancel()
     # Home Assistant tells here when the integration uses something that is going to be removed.
     complaints = {r.getMessage() for r in log if DOMAIN in r.getMessage() and "has not been tested" not in r.getMessage()}
     complaints |= {f"{r.name}: {r.getMessage()}" for r in log if r.name.startswith("custom_components.") and r.levelno >= logging.ERROR}

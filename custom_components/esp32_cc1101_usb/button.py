@@ -78,13 +78,7 @@ class Esp32SavedCommandButton(ButtonEntity):
         button = hub.button(key)
         self._attr_name = button["command"]
         self._attr_unique_id = hub.button_uid(key)
-        self._attr_device_info = DeviceInfo(
-            identifiers={hub.device_ident(button["device"])},
-            name=button["device"],
-            manufacturer="ESP32 CC1101 RF",
-            model="Learned RF Device",
-            via_device=(DOMAIN, hub.entry.entry_id),
-        )
+        self._attr_device_info = DeviceInfo(identifiers={hub.device_ident(button["device"])})
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
