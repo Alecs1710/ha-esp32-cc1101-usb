@@ -9,6 +9,7 @@ from typing import Any
 
 from homeassistant.components.remote import (
     ATTR_COMMAND,
+    ATTR_DEVICE,
     ATTR_NUM_REPEATS,
     RemoteEntity,
     RemoteEntityFeature,
@@ -20,7 +21,8 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .client import Esp32Cc1101Client
-from .const import CONF_PORT, DOMAIN, get_rolling_cycle_codes
+from .const import CONF_PORT, DOMAIN
+from .hub import RfHub
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,9 +33,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the ESP32 CC1101 remote entity."""
-    entry_data = hass.data[DOMAIN][entry.entry_id]
-    client: Esp32Cc1101Client = entry_data["client"]
-    async_add_entities([Esp32Cc1101Remote(hass, entry, client)])
+    async_add_entities([Esp32Cc1101Remote(entry, hass.data[DOMAIN][entry.entry_id])])
 
 
 class Esp32Cc1101Remote(RemoteEntity):
@@ -47,21 +47,19 @@ class Esp32Cc1101Remote(RemoteEntity):
 
     def __init__(
         self,
-        hass: HomeAssistant,
         entry: ConfigEntry,
-        client: Esp32Cc1101Client,
+        hub: RfHub,
     ) -> None:
-        self.hass = hass
         self.entry = entry
-        self.client = client
-        self._entry_id = entry.entry_id
+        self.hub = hub
+        self.client: Esp32Cc1101Client = hub.client
         self._attr_unique_id = f"esp32_cc1101_remote_{entry.entry_id}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
             name=f"ESP32 CC1101 USB ({entry.data.get(CONF_PORT, 'USB')})",
             manufacturer="Texas Instruments / ESP32",
             model="CC1101 + ESP32-WROOM-32",
-            sw_version=client.version,
+            sw_version=hub.client.version,
         )
 
     @property
@@ -94,46 +92,13 @@ class Esp32Cc1101Remote(RemoteEntity):
         self, command: Iterable[str], **kwargs: Any
     ) -> None:
         """Send a list of RF commands."""
+        device = kwargs.get(ATTR_DEVICE)
+        # Home Assistant fills in 1 when no number was given; then the button's own number is used.
         num_repeats = kwargs.get(ATTR_NUM_REPEATS)
-        entry_data = self.hass.data[DOMAIN].get(self._entry_id, {})
-        saved_codes = entry_data.get("saved_codes", {})
-
-        from . import find_saved_command
+        if num_repeats == 1:
+            num_repeats = None
         for cmd in command:
             cmd_str = str(cmd).strip()
-
-            # Check if it's a saved command name (resilient to renaming)
-            matched_key, saved = find_saved_command(self.hass, self._entry_id, cmd_str)
-            if saved is not None:
-                if isinstance(saved, dict) and "code" in saved:
-                    code_val = saved["code"]
-                    cycle = saved.get("cycle") or get_rolling_cycle_codes(code_val)
-                    if cycle:
-                        try:
-                            cur_idx = cycle.index(int(code_val))
-                            next_idx = (cur_idx + 1) % len(cycle)
-                        except (ValueError, TypeError):
-                            next_idx = 0
-                        next_code = cycle[next_idx]
-                        saved["code"] = next_code
-                        saved["type"] = "rolling_code"
-                        saved["cycle"] = cycle
-                        code_val = next_code
-                        self.hass.async_create_task(
-                            self._entry_data["store"].async_save(saved_codes)
-                        )
-                    await self.client.async_send_code(
-                        code=code_val,
-                        bits=saved.get("bits", 24),
-                        protocol=saved.get("protocol", 1),
-                        pulse_length=saved.get("pulse_length", 350),
-                        repeats=num_repeats,
-                    )
-                elif isinstance(saved, dict) and "raw" in saved:
-                    await self.client.async_send_raw(saved["raw"], repeats=num_repeats)
-                elif isinstance(saved, str):
-                    await self.client.async_send_raw(saved, repeats=num_repeats)
-                continue
 
             # Check if it's a JSON command (e.g. {"code": 12345, "protocol": 1})
             if cmd_str.startswith("{") and cmd_str.endswith("}"):
@@ -174,24 +139,17 @@ class Esp32Cc1101Remote(RemoteEntity):
                 )
                 continue
 
-            raise HomeAssistantError(
-                f"Unknown RF command format or missing stored command: '{cmd_str}'"
-            )
+            await self.hub.async_send(self.hub.find(cmd_str, device), num_repeats)
 
     async def async_learn_command(self, **kwargs: Any) -> None:
-        """Put remote into learning mode for specified command names."""
-        commands = kwargs.get(ATTR_COMMAND, [])
+        """Learn one or more buttons of a device, one after the other."""
+        commands = kwargs.get(ATTR_COMMAND) or []
         if not commands:
             raise HomeAssistantError("Must specify at least one command name to learn")
-
-        cmd_name = str(commands[0]).strip()
-        from . import async_start_learning_flow
-        await async_start_learning_flow(self.hass, self._entry_id, cmd_name)
+        for name in commands:
+            await self.hub.async_learn(str(name), kwargs.get(ATTR_DEVICE))
 
     async def async_delete_command(self, **kwargs: Any) -> None:
-        """Delete stored commands from persistent storage."""
-        commands = kwargs.get(ATTR_COMMAND, [])
-        from . import async_delete_command_flow
-        for cmd in commands:
-            cmd_name = str(cmd).strip()
-            await async_delete_command_flow(self.hass, self._entry_id, cmd_name)
+        """Delete saved buttons."""
+        for name in kwargs.get(ATTR_COMMAND) or []:
+            await self.hub.async_delete_button(self.hub.find(str(name), kwargs.get(ATTR_DEVICE)))

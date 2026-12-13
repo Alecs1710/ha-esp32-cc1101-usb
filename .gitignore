@@ -1,0 +1,37 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# Arduino & ESP32 Compilation Artifacts
+build/
+Esp32_RF/build/
+*.o
+*.d
+*.elf
+*.map
+*.cache
+compile_commands.json
+build.options.json
+firmware_merged.bin
+
+# Backups and RF export dumps
+*.json.bak
+esp32_cc1101_backup.json
+backup/
+
+# Internal scratchpad and dev notes
+scratch/
+WORK_IN_PROGRESS.md
+
+# OS files
+.DS_Store
+Thumbs.db
+

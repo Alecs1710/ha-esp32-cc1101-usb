@@ -23,8 +23,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the ESP32 CC1101 number entities."""
-    entry_data = hass.data[DOMAIN][entry.entry_id]
-    client: Esp32Cc1101Client = entry_data["client"]
+    client: Esp32Cc1101Client = hass.data[DOMAIN][entry.entry_id].client
 
     entities = [
         Esp32TxPowerNumber(entry, client),

@@ -194,16 +194,43 @@ set_config:
           integration: esp32_cc1101_usb
 
 learn_command:
-  name: Learn RF Command (5-Sample Average)
-  description: Starts learning mode. Press the physical remote button 5 times to clean, filter, and save the signal permanently.
+  name: Learn RF Button
+  description: Listens for 20 seconds. Press the button of the remote 5 times, about once a second and close to the receiver. A button that already exists is learned again. The RF panel in the sidebar shows what is heard while learning.
   fields:
     name:
-      name: Command Name
-      description: Friendly name for the button or signal you want to store (e.g., Living Room Fan, Garage Door).
+      name: Button
+      description: Name of the button.
       required: true
+      example: "Light"
+      selector:
+        text:
+    device:
+      name: Remote
+      description: The remote the button belongs to. Without it, the button goes to "Learned Remotes".
+      required: false
       example: "Living Room Fan"
       selector:
         text:
+    repeats:
+      name: Repetitions
+      description: How many times in a row the button is sent. Without it, the radio's setting.
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box
+    min_rssi:
+      name: Weakest signal
+      description: While learning, weaker signals are ignored. Lower it if the remote cannot be held close to the receiver.
+      required: false
+      default: -60
+      selector:
+        number:
+          min: -100
+          max: -10
+          unit_of_measurement: "dBm"
+          mode: slider
     config_entry_id:
       name: Target Device
       description: Optional target config entry ID.
@@ -213,24 +240,31 @@ learn_command:
           integration: esp32_cc1101_usb
 
 send_command:
-  name: Send Stored RF Command
-  description: Transmits a previously learned and stored RF command by its name.
+  name: Send RF Button
+  description: Sends a saved button.
   fields:
     name:
-      name: Command Name
-      description: Name of the stored command to transmit.
+      name: Button
+      description: Name of the button ("Light"), with its remote ("Living Room Fan - Light"), or its entity ID.
       required: true
+      example: "Light"
+      selector:
+        text:
+    device:
+      name: Remote
+      description: The remote the button belongs to. Needed when several remotes have a button with this name.
+      required: false
       example: "Living Room Fan"
       selector:
         text:
     repeats:
       name: Repetitions
-      description: Optional override for transmission repeat count.
+      description: How many times in a row it is sent. Without it, the button's own number or the radio's setting.
       required: false
       selector:
         number:
           min: 1
-          max: 25
+          max: 100
           mode: box
     config_entry_id:
       name: Target Device
@@ -241,13 +275,20 @@ send_command:
           integration: esp32_cc1101_usb
 
 delete_command:
-  name: Delete Stored RF Command
-  description: Removes a stored RF command from persistent storage.
+  name: Delete RF Button
+  description: Deletes a saved button and its entity.
   fields:
     name:
-      name: Command Name
-      description: Name of the stored command to delete.
+      name: Button
+      description: Name of the button, with its remote ("Living Room Fan - Light") or alone.
       required: true
+      example: "Living Room Fan - Light"
+      selector:
+        text:
+    device:
+      name: Remote
+      description: The remote the button belongs to. Needed when several remotes have a button with this name.
+      required: false
       example: "Living Room Fan"
       selector:
         text:

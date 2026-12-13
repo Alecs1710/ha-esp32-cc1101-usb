@@ -20,10 +20,8 @@ static const unsigned int numProto = sizeof(proto) / sizeof(proto[0]);
 
 int EspRCSwitch::nReceiveTolerance = 60;
 unsigned int EspRCSwitch::nSeparationLimit = 1800; // 1800us safely slices Controller 2 (2.5-3.5ms) & Controller 1 (8ms) sync gaps
-volatile uint64_t EspRCSwitch::nReceivedValue = 0;
-volatile unsigned int EspRCSwitch::nReceivedBitlength = 0;
-volatile unsigned int EspRCSwitch::nReceivedDelay = 0;
-volatile unsigned int EspRCSwitch::nReceivedProtocol = 0;
+static portMUX_TYPE receivedLock = portMUX_INITIALIZER_UNLOCKED;
+ReceivedCode EspRCSwitch::received = {};
 volatile unsigned int EspRCSwitch::timings[ESP_RCSWITCH_MAX_CHANGES];
 volatile bool EspRCSwitch::bRawAvailable = false;
 volatile unsigned int EspRCSwitch::nRawChangeCount = 0;
@@ -38,8 +36,16 @@ EspRCSwitch::EspRCSwitch() {
   this->protocol = proto[0];
 }
 
-void EspRCSwitch::setPulseLength(int nPulseLength) {
-  this->protocol.pulseLength = nPulseLength;
+// How the next code is sent. inverted: it was received with each bit starting with the carrier off.
+void EspRCSwitch::setProtocol(int number, int pulseLength, bool inverted) {
+  this->protocol = proto[(number >= 1 && number <= (int)numProto) ? number - 1 : 0];
+  this->protocol.pulseLength = pulseLength;
+  if (inverted && !this->protocol.invertedSignal) {
+    this->protocol.invertedSignal = true;
+    const uint8_t high = this->protocol.syncFactor.high; // the long part of the sync stays the pause
+    this->protocol.syncFactor.high = this->protocol.syncFactor.low;
+    this->protocol.syncFactor.low = high;
+  }
 }
 
 void EspRCSwitch::setRepeatTransmit(int nRepeatTransmit) {
@@ -70,8 +76,7 @@ void EspRCSwitch::enableReceive(int interruptPin) {
 
 void EspRCSwitch::enableReceive() {
   if (this->nReceiverInterrupt != -1) {
-    EspRCSwitch::nReceivedValue = 0;
-    EspRCSwitch::nReceivedBitlength = 0;
+    EspRCSwitch::received.value = 0;
     EspRCSwitch::bReceiving = false;
     attachInterrupt(digitalPinToInterrupt(this->nReceiverInterrupt), EspRCSwitch::handleInterrupt, CHANGE);
   }
@@ -84,12 +89,17 @@ void EspRCSwitch::disableReceive() {
   }
 }
 
-bool EspRCSwitch::available() {
-  return EspRCSwitch::nReceivedValue != 0;
-}
-
-void EspRCSwitch::resetAvailable() {
-  EspRCSwitch::nReceivedValue = 0;
+// Copies the received code and clears it; false if there is none. The interrupt waits meanwhile: otherwise the next
+// frame could replace half of the code while it is being read, which makes it a code nobody sent.
+bool EspRCSwitch::take(ReceivedCode& code) {
+  portENTER_CRITICAL(&receivedLock);
+  const bool any = received.value != 0;
+  if (any) {
+    code = received;
+    received.value = 0;
+  }
+  portEXIT_CRITICAL(&receivedLock);
+  return any;
 }
 
 bool EspRCSwitch::rawAvailable() {
@@ -108,26 +118,6 @@ bool EspRCSwitch::isReceiving() {
     return false;
   }
   return true;
-}
-
-uint64_t EspRCSwitch::getReceivedValue() {
-  return EspRCSwitch::nReceivedValue;
-}
-
-unsigned int EspRCSwitch::getReceivedBitlength() {
-  return EspRCSwitch::nReceivedBitlength;
-}
-
-unsigned int EspRCSwitch::getReceivedDelay() {
-  return EspRCSwitch::nReceivedDelay;
-}
-
-unsigned int EspRCSwitch::getReceivedProtocol() {
-  return EspRCSwitch::nReceivedProtocol;
-}
-
-unsigned int* EspRCSwitch::getReceivedRawdata() {
-  return (unsigned int*)EspRCSwitch::timings;
 }
 
 unsigned int EspRCSwitch::getRawChangeCount() {
@@ -269,10 +259,17 @@ bool IRAM_ATTR EspRCSwitch::receiveProtocol(const int p, unsigned int changeCoun
     }
 
     if (matched) {
-      nReceivedValue = code;
-      nReceivedBitlength = numBits;
-      nReceivedDelay = delay;
-      nReceivedProtocol = p;
+      portENTER_CRITICAL_ISR(&receivedLock);
+      received.value = code;
+      received.bits = numBits;
+      received.pulseLength = delay;
+      received.protocol = p;
+      received.inverted = offset == 2;
+      received.changes = changeCount;
+      for (unsigned int j = 0; j < changeCount; j++) {
+        received.timings[j] = timings[j];
+      }
+      portEXIT_CRITICAL_ISR(&receivedLock);
       return true;
     }
   }

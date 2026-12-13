@@ -1,17 +1,22 @@
 """Client communication layer for ESP32 CC1101 USB RF Transceiver."""
 
 import asyncio
+import binascii
 from collections.abc import Callable
 import json
 import logging
+import os
 import time
 from typing import Any
+
+from serial.tools import list_ports
 import serialx
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
+from . import codes
 from .const import (
     CONF_BAUDRATE,
     CONF_PORT,
@@ -34,15 +39,36 @@ from .const import (
     EVENT_CODE_RECEIVED,
     MODULATION_NAME_TO_CODE,
     MODULATION_CODE_TO_NAME,
-    MODULATION_OOK,
     RX_MODE_DECODED,
     RX_MODE_ALL,
-    DEFAULT_RX_MODE,
     RX_MODE_MAP,
     RX_MODE_REV_MAP,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def serial_ports() -> dict[str, str]:
+    """The serial ports of this machine, {path: what to call it}. Reads the disk: call it in an executor."""
+    ports, linked = {}, set()
+    by_id = "/dev/serial/by-id"  # these paths stay the same when the ESP32 is plugged in again
+    for name in sorted(os.listdir(by_id)) if os.path.isdir(by_id) else ():
+        path = os.path.join(by_id, name)
+        target = os.path.realpath(path)
+        linked.add(target)
+        ports[path] = f"{name} ({target})"
+    for port in list_ports.comports():
+        if port.device not in linked:
+            known = port.description and port.description != "n/a"
+            ports[port.device] = f"{port.device} - {port.description}" if known else port.device
+    return ports
+
+
+def command_line(cmd: dict[str, Any]) -> bytes:
+    """A command as it goes over USB: {json}*CRC. The firmware (4.0 and later) refuses a line that lost or changed
+    a character on the way, which would otherwise be sent as another code. Earlier firmware ignores the checksum."""
+    line = json.dumps(cmd, separators=(",", ":")).encode()
+    return line + b"*%04X\n" % binascii.crc_hqx(line, 0xFFFF)
 
 
 class Esp32Cc1101Protocol(asyncio.Protocol):
@@ -66,7 +92,7 @@ class Esp32Cc1101Protocol(asyncio.Protocol):
                 self.client.handle_incoming_line(clean_line)
 
     def connection_lost(self, exc: Exception | None) -> None:
-        self.client.on_disconnected(exc)
+        self.client.on_disconnected(self.transport, exc)
 
 
 class Esp32Cc1101Client:
@@ -82,6 +108,8 @@ class Esp32Cc1101Client:
         self.protocol: Esp32Cc1101Protocol | None = None
         self._reconnect_task: asyncio.Task | None = None
         self._shutdown: bool = False
+        self._tx_lock = asyncio.Lock()
+        self._tx_done: asyncio.Future[str] | None = None
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
 
         # Current radio and hardware telemetry
@@ -121,6 +149,7 @@ class Esp32Cc1101Client:
         self.last_protocol: int | None = None
         self.last_bit_length: int | None = None
         self.last_pulse_length: int | None = None
+        self.last_inverted: bool = False
         self.last_rssi: int | None = None
 
         # Burst fragment suppression tracking
@@ -148,6 +177,8 @@ class Esp32Cc1101Client:
     async def async_start(self) -> None:
         """Start the connection and watchdog loop."""
         self._shutdown = False
+        if self.connected and self.transport:
+            return
         await self._connect()
         if not self.connected:
             self._start_reconnect_task()
@@ -157,10 +188,12 @@ class Esp32Cc1101Client:
         self._shutdown = True
         if self._reconnect_task and not self._reconnect_task.done():
             self._reconnect_task.cancel()
-        if self.transport:
-            self.transport.close()
-            self.transport = None
+        transport, self.transport = self.transport, None
         self.connected = False
+        self._finish_tx("lost")
+        if transport:
+            transport.close()
+            self._notify_listeners({"type": "connection", "connected": False})
 
     async def _connect(self) -> bool:
         """Attempt to establish serial connection."""
@@ -219,10 +252,13 @@ class Esp32Cc1101Client:
         # Query status and firmware version immediately upon connection
         self.hass.async_create_task(self.async_query_status())
 
-    def on_disconnected(self, exc: Exception | None) -> None:
+    def on_disconnected(self, transport: asyncio.Transport | None, exc: Exception | None) -> None:
         """Called when transport is disconnected."""
+        if transport is not self.transport:
+            return  # closed by async_stop; a new connection may already have taken its place
         self.connected = False
         self.transport = None
+        self._finish_tx("lost")
         _LOGGER.warning("Serial connection to ESP32 CC1101 lost (%s): %s", self.port, exc)
         self._notify_listeners({"type": "connection", "connected": False})
         if not self._shutdown:
@@ -330,6 +366,7 @@ class Esp32Cc1101Client:
             self.last_protocol = payload.get("protocol")
             self.last_bit_length = payload.get("bits")
             self.last_pulse_length = payload.get("pulse_length")
+            self.last_inverted = bool(payload.get("inv"))
             self.last_rssi = payload.get("rssi")
             raw_str = payload.get("raw", "")
             if raw_str:
@@ -379,9 +416,10 @@ class Esp32Cc1101Client:
             self.last_protocol = None
             self.last_bit_length = None
             self.last_pulse_length = None
+            self.last_inverted = False
 
-            _LOGGER.warning(
-                "[ESP32 CC1101 Raw Capture] Pulses=%s, RSSI=%ddBm, Freq=%.2fMHz: %s",
+            _LOGGER.debug(
+                "Raw capture: pulses=%s, RSSI=%ddBm, Freq=%.2fMHz: %s",
                 payload.get("count", len(raw_str.split(",")) if raw_str else 0),
                 self.last_rssi or 0,
                 payload.get("freq", self.frequency),
@@ -404,45 +442,59 @@ class Esp32Cc1101Client:
         if event == "tx_complete" or status == "TX_OK":
             if "radio_state" in payload:
                 self.radio_state = int(payload["radio_state"])
-            _LOGGER.info("RF Transmit Complete: status=ok, radio_state=%s", self.radio_state)
+            _LOGGER.debug("RF transmit complete")
+            self._finish_tx("ok")
             self._notify_listeners({"type": "tx_complete", "payload": payload})
             return
 
         if event == "error" or "error" in payload:
             _LOGGER.warning("ESP32 CC1101 Error: %s", payload.get("message", payload))
+            self._finish_tx("damaged")
             return
 
         _LOGGER.debug("Unhandled payload from ESP32: %s", payload)
 
-    def _write_line(self, line: str) -> None:
-        """Write line to transport."""
+    def _write(self, cmd: dict[str, Any]) -> None:
+        """Send a command to the ESP32."""
         if not self.transport:
             raise HomeAssistantError("ESP32 CC1101 USB is not connected")
-        data = (line.strip() + "\n").encode("utf-8")
-        self.transport.write(data)
+        self.transport.write(command_line(cmd))
+
+    def _finish_tx(self, result: str) -> None:
+        if self._tx_done and not self._tx_done.done():
+            self._tx_done.set_result(result)
+
+    async def _transmit(self, cmd: dict[str, Any], airtime_us: float) -> bool:
+        """Send a signal and wait until the radio has sent it, one signal at a time.
+
+        Returns False if the ESP32 did not confirm it. A command that arrived damaged is sent once more.
+        """
+        async with self._tx_lock:
+            for _ in range(2):
+                self._tx_done = asyncio.get_running_loop().create_future()
+                self._write(cmd)
+                try:
+                    result = await asyncio.wait_for(self._tx_done, airtime_us / 1e6 + 2)
+                except TimeoutError:
+                    _LOGGER.warning("The ESP32 did not confirm that it sent the signal: %s", cmd)
+                    return False
+                if result == "ok":
+                    return True
+                if result == "lost":
+                    raise HomeAssistantError("The ESP32 was disconnected while sending")
+            raise HomeAssistantError("The signal was not sent: the command kept arriving damaged at the ESP32. Check the USB cable or passthrough.")
 
     async def async_send_raw(
         self, pulses: list[int] | str, repeats: int | None = None, gap: int = 8250
-    ) -> None:
-        """Transmit raw pulse train."""
-        repeat_count = repeats if repeats is not None else self.repeats
-        if isinstance(pulses, str):
-            clean_str = pulses.replace(" ", "").strip()
-            pulse_list = [int(p) for p in clean_str.split(",") if p.isdigit()]
-        else:
-            pulse_list = pulses
-
+    ) -> bool:
+        """Transmit a pulse train: a recording, or written by hand starting with the carrier on."""
+        repeats = repeats or self.repeats
+        pulse_list, gap = codes.playable(pulses, gap)
         if not pulse_list:
             raise HomeAssistantError("Pulse list cannot be empty")
-
-        cmd = {
-            "cmd": "tx_raw",
-            "pulses": pulse_list,
-            "repeats": repeat_count,
-            "gap": gap,
-        }
-        self._write_line(json.dumps(cmd))
-        _LOGGER.info("Transmitted raw RF signal (%d pulses, %d repeats)", len(pulse_list), repeat_count)
+        cmd = {"cmd": "tx_raw", "pulses": pulse_list, "repeats": repeats, "gap": gap}
+        _LOGGER.info("Sending a raw signal (%d pulses, %d times)", len(pulse_list), repeats)
+        return await self._transmit(cmd, (sum(pulse_list) + gap) * repeats)
 
     async def async_send_code(
         self,
@@ -451,25 +503,22 @@ class Esp32Cc1101Client:
         protocol: int = 1,
         pulse_length: int = 350,
         repeats: int | None = None,
-    ) -> None:
-        """Transmit standard protocol RF code."""
-        repeat_count = repeats if repeats is not None else self.repeats
+        inverted: bool = False,
+    ) -> bool:
+        """Transmit a code of a standard protocol."""
+        repeats = repeats or self.repeats
         cmd = {
             "cmd": "tx_code",
             "code": code,
             "bits": bits,
             "protocol": protocol,
             "pulse_length": pulse_length,
-            "repeats": repeat_count,
+            "repeats": repeats,
         }
-        self._write_line(json.dumps(cmd))
-        _LOGGER.info(
-            "Transmitted standard RF code %d (proto=%d, bits=%d, repeats=%d)",
-            code,
-            protocol,
-            bits,
-            repeat_count,
-        )
+        if inverted:
+            cmd["inv"] = 1
+        _LOGGER.info("Sending %s (%d bits, protocol %d, %d times)", codes.hex_code(code, bits), bits, protocol, repeats)
+        return await self._transmit(cmd, (bits * 10 + 140) * pulse_length * repeats)
 
     async def async_set_config(
         self,
@@ -513,26 +562,25 @@ class Esp32Cc1101Client:
                 cmd["rx_mode"] = int(rx_mode)
                 self.rx_mode = RX_MODE_REV_MAP.get(int(rx_mode), RX_MODE_DECODED)
 
-        self._write_line(json.dumps(cmd))
+        self._write(cmd)
         _LOGGER.info("Sent radio configuration to ESP32: %s", cmd)
 
     async def async_ping(self) -> None:
         """Send ping to verify ESP32 communication."""
-        self._write_line(json.dumps({"cmd": "ping"}))
+        self._write({"cmd": "ping"})
 
     async def async_reset(self) -> None:
         """Send radio reset command to CC1101."""
-        self._write_line(json.dumps({"cmd": "reset"}))
+        self._write({"cmd": "reset"})
 
     async def async_query_status(self) -> None:
         """Request status from ESP32."""
-        self._write_line(json.dumps({"cmd": "get_status"}))
+        self._write({"cmd": "get_status"})
 
     async def async_enter_bootloader(self) -> None:
         """Send bootloader command to ESP32 before firmware flash."""
         try:
-            self._write_line(json.dumps({"cmd": "bootloader"}))
+            self._write({"cmd": "bootloader"})
             await asyncio.sleep(0.2)
         except Exception as exc:
             _LOGGER.debug("Could not send bootloader command (ignored): %s", exc)
-

@@ -1,0 +1,676 @@
+// RF panel: the remotes learned by the ESP32 + CC1101, what it receives, and its radio. Built with Home Assistant's
+// own elements (hass-tabs-subpage, ha-card, ha-form). Talks to the integration over the websocket (api.py).
+
+const DOMAIN = "esp32_cc1101_usb";
+const MDI = {
+  remote: "M12,0C8.96,0 6.21,1.23 4.22,3.22L5.63,4.63C7.26,3 9.5,2 12,2C14.5,2 16.74,3 18.36,4.64L19.77,3.23C17.79,1.23 15.04,0 12,0M7.05,6.05L8.46,7.46C9.37,6.56 10.62,6 12,6C13.38,6 14.63,6.56 15.54,7.46L16.95,6.05C15.68,4.78 13.93,4 12,4C10.07,4 8.32,4.78 7.05,6.05M12,15A2,2 0 0,1 10,13A2,2 0 0,1 12,11A2,2 0 0,1 14,13A2,2 0 0,1 12,15M15,9H9A1,1 0 0,0 8,10V22A1,1 0 0,0 9,23H15A1,1 0 0,0 16,22V10A1,1 0 0,0 15,9Z",
+  signals: "M9,3L5,7H8V14H10V7H13M16,17V10H14V17H11L15,21L19,17H16Z",
+  tune: "M3,17V19H9V17H3M3,5V7H13V5H3M13,21V19H21V17H13V15H11V21H13M7,9V11H3V13H7V15H9V9H7M21,13V11H11V13H21M15,9H17V7H21V5H17V3H15V9Z",
+  received: "M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z",
+  sent: "M9,16V10H5L12,3L19,10H15V16H9M5,20V18H19V20H5Z",
+  plus: "M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z",
+  save: "M15,9H5V5H15M12,19A3,3 0 0,1 9,16A3,3 0 0,1 12,13A3,3 0 0,1 15,16A3,3 0 0,1 12,19M17,3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V7L17,3Z",
+  edit: "M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z",
+  delete: "M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z",
+  close: "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z",
+};
+const TABS = [["remotes", "Remotes", MDI.remote], ["signals", "Signals", MDI.signals], ["radio", "Radio", MDI.tune]];
+const PRESSES = 5; // asked for while learning
+const ENOUGH = 4; // accepted: one may have been missed
+
+// The panel's texts are written in English where they are used; this is their Spanish.
+const ES = {
+  "Remotes": "Mandos", "Signals": "Señales", "Radio": "Radio",
+  "Close": "Cerrar", "Cancel": "Cancelar", "Save": "Guardar", "Delete": "Eliminar", "Done": "Listo", "Send": "Enviar", "Rename": "Renombrar",
+  "Sent.": "Enviado.",
+  "The ESP32 did not confirm that it sent the signal.": "El ESP32 no confirmó que enviara la señal.",
+  "Something went wrong: {error}": "Algo ha fallado: {error}",
+  "Home Assistant is restarting. This page comes back by itself.": "Home Assistant se está reiniciando. Esta página vuelve sola.",
+  "Home Assistant did not answer.": "Home Assistant no ha respondido.",
+  "Transceiver": "Transceptor",
+  "The ESP32 is not connected ({port}). Nothing can be sent or received.": "El ESP32 no está conectado ({port}). No se puede enviar ni recibir nada.",
+  "Port and settings": "Puerto y ajustes",
+  "The ESP32 does not find the CC1101 radio. Check its wiring.": "El ESP32 no encuentra la radio CC1101. Revisa el cableado.",
+  "The ESP32 has firmware {old}; {new} is available. It checks every command, so a damaged one is never sent as another code.": "El ESP32 tiene el firmware {old}; está disponible el {new}. Comprueba cada orden, así que una orden dañada nunca se envía como otro código.",
+  "Install…": "Instalar…",
+  "Learn button": "Aprender botón", "Learn again": "Aprender de nuevo",
+  "No remotes yet. Press “Learn button” and then the button of a remote.": "Aún no hay mandos. Pulsa «Aprender botón» y después el botón de un mando.",
+  "No buttons yet.": "Aún no hay botones.",
+  "Press a button on a remote and it lights up here.": "Pulsa un botón de un mando y se iluminará aquí.",
+  "{n} codes": "{n} códigos", "recording": "grabación", "same code": "mismo código", "check": "comprobar",
+  "Rename {name}": "Renombrar {name}", "Delete {name}?": "¿Eliminar {name}?", "Name": "Nombre", "Remote": "Mando",
+  "Its buttons, their entities and their history are deleted too. Automations that use them stop working.": "También se eliminan sus botones, sus entidades y su historial. Las automatizaciones que los usan dejan de funcionar.",
+  "Its entity is deleted too. Automations that use it stop working.": "También se elimina su entidad. Las automatizaciones que la usan dejan de funcionar.",
+  "Deleted.": "Eliminado.", "Saved.": "Guardado.",
+  "Not saved: {error}": "No se ha guardado: {error}",
+  "Choose a remote or type a new name": "Elige un mando o escribe un nombre nuevo",
+  "Repeats": "Repeticiones",
+  "How many times in a row the signal is sent. Empty: as set under Radio.": "Cuántas veces seguidas se envía la señal. Vacío: lo que esté puesto en Radio.",
+  "Send as": "Enviar como", "Code": "Código", "Recording (exactly as received)": "Grabación (tal como se recibió)",
+  "It sends the same code as {buttons}. One of them was learned with the wrong button.": "Envía el mismo código que {buttons}. Uno de ellos se aprendió con el botón equivocado.",
+  "An earlier version may have changed its code, and that could not be checked. If it does something else, learn it again.": "Una versión anterior pudo cambiar su código, y no se ha podido comprobar. Si hace otra cosa, apréndelo de nuevo.",
+  "Codes": "Códigos",
+  "This is the only code it ever sends.": "Es el único código que envía.",
+  "This remote changes its code on every press. Only these codes, all heard from this button, are sent: each time the next one.": "Este mando cambia de código en cada pulsación. Solo se envían estos códigos, todos recibidos de este botón: cada vez el siguiente.",
+  "No code could be read from this remote, so its recording is sent.": "No se pudo leer ningún código de este mando, así que se envía su grabación.",
+  "Forget this code": "Olvidar este código",
+  "Details": "Detalles", "Entity": "Entidad", "Bits": "Bits", "Protocol": "Protocolo", "Pulse": "Pulso", "Recording": "Grabación", "{n} pulses": "{n} pulsos",
+  "Learn a button": "Aprender un botón", "Learn {name}": "Aprender {name}", "Button": "Botón", "Next": "Siguiente",
+  "for example Light": "por ejemplo Luz",
+  "Fill in the remote and the button.": "Indica el mando y el botón.",
+  "Press the button on the remote {n} times, about once a second, close to the receiver.": "Pulsa el botón del mando {n} veces, más o menos una por segundo, cerca del receptor.",
+  "Listening…": "Escuchando…",
+  "Heard. Press it {n} more times, to see if its code changes.": "Recibido. Púlsalo {n} veces más, para ver si su código cambia.",
+  "Heard. Press it once more.": "Recibido. Púlsalo una vez más.",
+  "Ready to save: it always sends the same code.": "Listo para guardar: siempre envía el mismo código.",
+  "Ready to save: it changes its code, and {n} codes were heard. Press it more times to learn them all.": "Listo para guardar: cambia de código, y se han recibido {n} códigos. Púlsalo más veces para aprenderlos todos.",
+  "Ready to save: no code could be read, so it is saved as a recording.": "Listo para guardar: no se pudo leer ningún código, así que se guarda como grabación.",
+  "That is the code of {buttons}. Is this the right button?": "Ese es el código de {buttons}. ¿Es el botón correcto?",
+  "Nothing is heard? Now only signals stronger than {dbm} dBm count.": "¿No se recibe nada? Ahora solo cuentan las señales de más de {dbm} dBm.",
+  "Accept weaker signals": "Aceptar señales más débiles", "Start over": "Empezar de nuevo",
+  "It stopped listening.": "Ha dejado de escuchar.", "Listen again": "Volver a escuchar",
+  "{name} is saved. Try it: does the right thing happen?": "{name} está guardado. Pruébalo: ¿hace lo que debe?",
+  "Try it": "Probar", "Learn another": "Aprender otro",
+  "What the radio received and sent, newest first.": "Lo que la radio ha recibido y enviado, lo último primero.",
+  "Nothing yet. Press a button on a remote.": "Aún no hay nada. Pulsa un botón de un mando.",
+  "sent": "enviada", "unknown": "desconocida", "Unreadable signal": "Señal ilegible", "Unknown signal": "Señal desconocida",
+  "Received": "Recibida", "Sent": "Enviada", "Strength": "Intensidad", "Times": "Veces",
+  "It looks like another press of {name}, if that remote changes its code. Add it only if that is the button you pressed.": "Parece otra pulsación de {name}, si ese mando cambia de código. Añádela solo si ese es el botón que pulsaste.",
+  "Yes, it was {name}": "Sí, era {name}",
+  "Save as a button": "Guardar como botón",
+  "Learning it is safer: that also checks if the remote changes its code.": "Es más seguro aprenderlo: así también se comprueba si el mando cambia de código.",
+  "Send it again": "Enviarla otra vez",
+  "Status": "Estado", "Connection": "Conexión", "Connected": "Conectado", "Not connected": "No conectado", "CC1101 radio": "Radio CC1101", "Found": "Encontrada", "Not found": "No encontrada",
+  "Firmware": "Firmware", "Up to date": "Al día", "{version} available": "{version} disponible", "Installing… {percent}": "Instalando… {percent}",
+  "Install firmware {version}?": "¿Instalar el firmware {version}?",
+  "It takes about a minute. Nothing can be sent or received meanwhile. If it does not start, hold the BOOT button of the ESP32 for two seconds just after pressing Install.": "Tarda alrededor de un minuto. Mientras tanto no se puede enviar ni recibir nada. Si no empieza, mantén pulsado el botón BOOT del ESP32 dos segundos justo después de pulsar Instalar.",
+  "Install": "Instalar", "The firmware is installed.": "El firmware está instalado.", "Not installed: {error}": "No se ha instalado: {error}",
+  "Restart the radio": "Reiniciar la radio", "The radio was restarted.": "La radio se ha reiniciado.",
+  "Settings": "Ajustes", "Serial port": "Puerto serie", "Frequency": "Frecuencia", "Modulation": "Modulación", "Transmit power": "Potencia de emisión", "Weakest signal": "Señal más débil",
+  "Signals weaker than this are ignored.": "Las señales más débiles que esto se ignoran.",
+  "How many times in a row a signal is sent, unless the button has its own number.": "Cuántas veces seguidas se envía una señal, salvo que el botón tenga su propio número.",
+  "Times received before it counts": "Veces recibida para que cuente", "Receiver bandwidth": "Ancho de banda del receptor", "What to receive": "Qué recibir",
+  "“All” also reports signals no code can be read from; buttons saved as a recording need it.": "«All» también muestra las señales sin código legible; hace falta para los botones guardados como grabación.",
+  "Backup": "Copia de seguridad", "All remotes and buttons in one file.": "Todos los mandos y botones en un archivo.", "Export": "Exportar", "Import…": "Importar…",
+  "Import a backup": "Importar una copia", "Buttons with the same name are replaced.": "Los botones con el mismo nombre se sustituyen.",
+  "Delete all current remotes first": "Eliminar antes todos los mandos actuales", "Import": "Importar", "Choose a file.": "Elige un archivo.", "{n} buttons imported.": "{n} botones importados.",
+};
+let spanish = false;
+const t = (text, values = {}) => ((spanish && ES[text]) || text).replace(/\{(\w+)\}/g, (_, k) => values[k] ?? "");
+
+// Home Assistant loads its form controls lazily; loading the automation editor makes them available.
+async function loadHaElements() {
+  if (customElements.get("ha-form") && customElements.get("hass-tabs-subpage")) return;
+  await customElements.whenDefined("partial-panel-resolver");
+  const ppr = document.createElement("partial-panel-resolver");
+  ppr.hass = { panels: [{ url_path: "tmp", component_name: "config" }] };
+  ppr._updateRoutes();
+  await ppr.routerOptions.routes.tmp.load();
+  await customElements.whenDefined("ha-panel-config");
+  await document.createElement("ha-panel-config").routerOptions.routes.automation.load();
+}
+
+const el = (tag, attrs, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith(".")) { if (v !== undefined) e[k.slice(1)] = v; continue; }
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  e.append(...kids.flat().filter(Boolean));
+  return e;
+};
+const chip = (text, kind = "") => el("span", { class: `chip ${kind}`, text });
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+const STYLE = `
+:host{display:block;height:100%;--c-surface:var(--ha-card-background,var(--card-background-color,#fff));--c-outline:var(--outline-color,var(--divider-color));--c-tint:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
+hass-tabs-subpage{height:100%}
+.toolbar-icons{display:flex;align-items:center}
+.content{max-width:1040px;margin:0 auto;padding:16px 16px 96px}
+ha-card{display:block;margin-bottom:16px}
+ha-alert{display:block;margin-bottom:16px}
+.alert-action{margin-top:8px}
+.card-header{display:flex;align-items:center;gap:8px;padding:12px 16px}
+.card-header h2{margin:0;font-size:var(--ha-font-size-xl,20px);font-weight:var(--ha-font-weight-normal,400);flex:1;overflow-wrap:anywhere}
+.card-content{padding:16px}
+.card-header+.card-content{padding-top:0}
+.intro{color:var(--secondary-text-color);padding:0 16px 12px;margin:0}
+.page-intro{color:var(--secondary-text-color);margin:0 4px 16px}
+.hint{color:var(--secondary-text-color);font-size:14px;margin:8px 0}
+.list{padding-bottom:8px}
+.item{display:flex;align-items:center;gap:16px;padding:10px 12px 10px 16px;min-height:56px;box-sizing:border-box;cursor:pointer;outline:none;transition:background .6s}
+.item:hover,.item:focus-visible{background:var(--c-tint)}
+.item.heard{background:color-mix(in srgb,var(--primary-color) 22%,transparent);transition:none}
+.item-icon{color:var(--secondary-text-color);flex:none}
+.item-text{flex:1;min-width:0}
+.item-head{font-size:16px;line-height:24px;color:var(--primary-text-color);overflow-wrap:anywhere}
+.item-sub{font-size:14px;line-height:20px;color:var(--secondary-text-color);display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.item-end{flex:none;display:flex;align-items:center}
+.chip{display:inline-flex;align-items:center;font-size:12px;font-weight:500;line-height:20px;padding:0 8px;border-radius:10px;background:var(--c-tint);color:var(--secondary-text-color);white-space:nowrap}
+.chip.ok{background:color-mix(in srgb,var(--success-color,#43a047) 15%,transparent);color:var(--success-color,#43a047)}
+.chip.warn{background:color-mix(in srgb,var(--warning-color,#ffa600) 18%,transparent);color:var(--warning-color,#ffa600)}
+.chip.bad{background:color-mix(in srgb,var(--error-color,#db4437) 15%,transparent);color:var(--error-color,#db4437)}
+.chip.code{font-family:var(--ha-font-family-code,monospace);font-weight:400}
+.chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.fab{display:inline-flex;align-items:center;gap:12px;height:56px;padding:0 20px 0 16px;border:none;border-radius:16px;background:var(--primary-color);color:var(--text-primary-color,#fff);font:inherit;font-size:14px;font-weight:500;letter-spacing:.1px;cursor:pointer;box-shadow:0 3px 5px -1px rgba(0,0,0,.2),0 6px 10px rgba(0,0,0,.14)}
+.fab:hover{filter:brightness(1.08)}
+.kv{border-top:1px solid var(--divider-color)}
+.kv .row{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 16px;min-height:24px;border-bottom:1px solid var(--divider-color)}
+.kv .row:last-child{border-bottom:none}
+.kv .value{color:var(--secondary-text-color);text-align:end;overflow-wrap:anywhere;display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.code{font-family:var(--ha-font-family-code,monospace)}
+.actions{display:flex;gap:8px;flex-wrap:wrap;padding:8px 16px 16px}
+.kv+.actions{padding-top:12px;border-top:1px solid var(--divider-color)}
+.empty{padding:32px 16px;text-align:center;color:var(--secondary-text-color)}
+.empty.small{padding:8px 16px 24px}
+.modal{position:fixed;inset:0;z-index:10;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:16px}
+.modal .box{background:var(--ha-dialog-surface-background,var(--mdc-theme-surface,var(--c-surface)));color:var(--primary-text-color);border-radius:var(--ha-dialog-border-radius,24px);width:min(560px,100%);max-height:90vh;overflow:auto;padding:24px;box-sizing:border-box;box-shadow:0 8px 32px rgba(0,0,0,.35)}
+.modal .top{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.modal h2{margin:0;flex:1;font-size:var(--ha-font-size-2xl,24px);font-weight:var(--ha-font-weight-normal,400);overflow-wrap:anywhere}
+.modal h3{margin:24px 0 4px;font-size:16px;font-weight:500}
+.modal .kv{margin:0 -16px}
+.modal .buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:24px;flex-wrap:wrap}
+.modal .buttons .left{margin-inline-end:auto}
+.modal ha-alert{margin:16px 0 0}
+.presses{display:flex;gap:12px;justify-content:center;margin:24px 0 16px}
+.presses i{width:20px;height:20px;border-radius:50%;box-sizing:border-box;border:2px solid var(--c-outline)}
+.presses i.on{background:var(--primary-color);border-color:var(--primary-color)}
+.heard-text{text-align:center;margin:0 0 12px;min-height:20px}
+.modal .chips{justify-content:center}
+`;
+
+class RfRemotesPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._live = new Set(); // elements that need .hass updates
+    this._data = null; // what api.py's "get" answers
+    this._editing = null; // the button page that is open: {key, draft}
+    this._learn = null; // what is being learned: {key, device, name, listening}
+  }
+
+  set hass(hass) {
+    const first = !this._hass, updating = this._update();
+    this._hass = hass;
+    spanish = (hass.language || "").toLowerCase().startsWith("es");
+    for (const e of this._live) if (e.isConnected) e.hass = hass; else this._live.delete(e);
+    if (first) this._start();
+    else if (this._statusBox && updating !== this._update()) this._drawStatus(); // progress of a firmware update
+  }
+  get hass() { return this._hass; }
+  set narrow(n) { const changed = this._narrow !== n; this._narrow = n; if (changed && this._ready) this._render(); }
+  set route(r) {
+    this._route = r;
+    const tab = this._tabFromRoute();
+    if (this._ready && tab !== this._tab) { this._tab = tab; this._editing = null; this._render(); }
+  }
+  _tabFromRoute() {
+    const seg = (this._route?.path || "").split("/").filter(Boolean)[0];
+    return TABS.some(([x]) => x === seg) ? seg : "remotes";
+  }
+  _update() { return this._hass?.states?.[this._data?.status.update_entity]; }
+
+  // ---------------------------------------------------------------- connection
+  async _start() {
+    this.shadowRoot.append(el("style", { text: STYLE }));
+    this._root = el("div", { style: "height:100%" });
+    this.shadowRoot.append(this._root);
+    try { await loadHaElements(); } catch (e) { console.warn("RF: could not preload Home Assistant's controls", e); }
+    this._tab = this._tabFromRoute();
+    this._ready = true;
+    this._hass.connection.addEventListener("ready", () => { if (this.isConnected) this._connect(); });
+    await this._connect();
+  }
+  connectedCallback() { if (this._ready && !this._unsub) this._connect(); }
+  disconnectedCallback() {
+    clearTimeout(this._retry);
+    this._disconnect();
+    if (this._learn) this._closeModal();
+  }
+  _disconnect() { const unsub = this._unsub; this._unsub = null; unsub?.()?.catch?.(() => {}); }
+  // Reads everything and follows the changes. Tries again until the integration answers.
+  async _connect() {
+    clearTimeout(this._retry);
+    this._disconnect();
+    this._error = null;
+    try {
+      this._data = await this.ws("get");
+      this._entry = this._data.entry_id;
+      this._unsub = await this._hass.connection.subscribeMessage((m) => this._event(m), this._message("subscribe"), { resubscribe: false });
+    } catch (e) {
+      this._error = e;
+      this._data = null;
+      this._retry = setTimeout(() => { if (this.isConnected) this._connect(); }, 3000);
+    }
+    this._render();
+  }
+  _message(command, values) { return { type: `${DOMAIN}/${command}`, ...(this._entry ? { entry_id: this._entry } : {}), ...values }; }
+  // Home Assistant rejects with plain objects, {code, message} or (connection lost) {error: {code, message}}:
+  // turned into real errors here, so every message shown has its text.
+  async ws(command, values) {
+    try { return await this._hass.callWS(this._message(command, values)); } catch (e) {
+      const x = e?.error || e;
+      throw Object.assign(new Error(x?.message || (typeof x === "string" ? x : t("Home Assistant did not answer."))), { code: x?.code });
+    }
+  }
+  // Does something for a click; what goes wrong is told in a notice. Answers null if it did.
+  async _do(work, done, failed = t("Something went wrong: {error}", { error: "{error}" })) {
+    try {
+      const result = await work();
+      if (done) this._toast(done);
+      return result ?? true;
+    } catch (e) {
+      this._toast(failed.replace("{error}", e.message));
+      return null;
+    }
+  }
+  get _notSaved() { return t("Not saved: {error}", { error: "{error}" }); }
+  _toast(message) { this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message, duration: 5000 }, bubbles: true, composed: true })); }
+
+  // What changed, told by the integration (api.py, _subscribe).
+  _event({ what, data }) {
+    if (what === "closed") this._connect(); // it is being loaded again
+    else if (what === "buttons") this._refresh();
+    else if (!this._data) return;
+    else if (what === "status") { this._data.status = data; this._drawStatus(); this._drawBanners(); }
+    else if (what === "learning") { this._data.learning = data; if (this._learn?.listening) this._drawLearn(); }
+    else if (what === "signals" && data) {
+      const list = this._data.signals;
+      if (list[0]?.id === data.id) list[0] = data; else list.unshift(data);
+      if (list.length > 100) list.pop();
+      if (this._items && data.key && data.direction === "rx") this._lightUp(data.key);
+      if (this._signalsBox && !this._drawing) this._drawing = setTimeout(() => { this._drawing = null; this._drawSignals(); }, 300);
+    }
+  }
+  // Buttons changed, here or elsewhere. An open button page stays as it is, with what is being typed in it.
+  async _refresh() {
+    try { this._data = await this.ws("get"); } catch { return; }
+    if (this._editing && this._button(this._editing.key)) return;
+    const closed = this._editing;
+    this._editing = null;
+    if (closed || this._tab === "remotes") this._render(); else this._drawSignals();
+  }
+  _lightUp(key) {
+    const item = this._items.get(key);
+    if (!item) return;
+    item.classList.add("heard");
+    clearTimeout(item.timer);
+    item.timer = setTimeout(() => item.classList.remove("heard"), 1200);
+  }
+  _button(key) { return this._data.devices.flatMap((d) => d.buttons).find((b) => b.key === key); }
+  _deviceOf(key) { return this._data.devices.find((d) => d.buttons.some((b) => b.key === key))?.name; }
+
+  // ---------------------------------------------------------------- page frame (Home Assistant's own tabbed page)
+  _render() {
+    if (!this._ready) return;
+    const prefix = this._route?.prefix || "/rf-remotes";
+    const ed = this._editing;
+    const page = this._follow(el("hass-tabs-subpage", {
+      ".hass": this._hass, ".narrow": !!this._narrow, ".route": this._route || { prefix, path: "/" + this._tab },
+      ".tabs": TABS.map(([path, name, iconPath]) => ({ path: `${prefix}/${path}`, name: t(name), iconPath })),
+      ".mainPage": !ed, ".backCallback": ed ? () => this._open(null) : undefined,
+    }));
+    if (ed) page.append(el("div", { slot: "toolbar-icon", class: "toolbar-icons" }, this._icon(MDI.delete, t("Delete"), () => this._deleteButton(ed.key))));
+    const body = el("div", { class: "content" });
+    page.append(body);
+    const fab = !this._data ? null : ed ? [t("Save"), MDI.save, () => this._saveButton()] : this._tab === "remotes" ? [t("Learn button"), MDI.plus, () => this._learnDialog({})] : null;
+    if (fab) page.append(el("button", { slot: "fab", class: "fab", onclick: fab[2] }, el("ha-svg-icon", { ".path": fab[1] }), fab[0]));
+
+    this._statusBox = this._signalsBox = this._items = null; // set by the page that has them
+    this._banners = el("div");
+    if (this._data) {
+      const view = ed ? this._buttonPage() : this._tab === "signals" ? this._signalsPage() : this._tab === "radio" ? this._radioPage() : this._remotesPage();
+      body.append(this._banners, ...view.filter(Boolean));
+      this._drawBanners();
+    } else if (this._error) {
+      const away = this._error.code === 3 || this._error.code === "unknown_command" || this._hass.connected === false;
+      body.append(this._alert(away ? "info" : "error", away ? t("Home Assistant is restarting. This page comes back by itself.") : t("Something went wrong: {error}", { error: this._error.message })));
+    }
+    this._body = body;
+    this._root.replaceChildren(page);
+  }
+  _drawBanners() {
+    if (!this._banners || !this._data) return;
+    const s = this._data.status, out = [];
+    if (!s.connected) {
+      out.push(this._alert("error", t("The ESP32 is not connected ({port}). Nothing can be sent or received.", { port: s.port }),
+        this._tab !== "radio" && [t("Port and settings"), () => this._navigate("radio")]));
+    } else if (s.firmware && !s.chip) out.push(this._alert("error", t("The ESP32 does not find the CC1101 radio. Check its wiring.")));
+    if (s.connected && this._outdated() && !this._update()?.attributes.in_progress) {
+      out.push(this._alert("info", t("The ESP32 has firmware {old}; {new} is available. It checks every command, so a damaged one is never sent as another code.", { old: s.firmware, new: s.firmware_latest }), [t("Install…"), () => this._installDialog()]));
+    }
+    if (this._data.transceivers.length > 1 && !this._editing) {
+      out.push(this._form([{ name: "entry", label: t("Transceiver"), required: true, selector: { select: { mode: "dropdown", options: this._data.transceivers.map((x) => ({ value: x.id, label: x.name })) } } }],
+        { entry: this._data.entry_id }, (v) => { if (v.entry && v.entry !== this._entry) { this._entry = v.entry; this._connect(); } }));
+    }
+    this._banners.replaceChildren(...out);
+  }
+  _outdated() {
+    const s = this._data.status, number = (v) => v.split(".").reduce((n, x) => n * 1000 + (parseInt(x, 10) || 0), 0);
+    return !!s.firmware && number(s.firmware) < number(s.firmware_latest);
+  }
+  _navigate(tab) {
+    history.pushState(null, "", `${this._route?.prefix || "/rf-remotes"}/${tab}`);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+  }
+
+  // ---------------------------------------------------------------- building blocks
+  _follow(e) { this._live.add(e); return e; }
+  _icon(path, label, onclick) { return el("ha-icon-button", { ".path": path, ".label": label, title: label, onclick }); }
+  _alert(type, text, action) {
+    return el("ha-alert", { "alert-type": type }, text, action ? el("div", { class: "alert-action" }, el("ha-button", { size: "small", onclick: action[1] }, action[0])) : null);
+  }
+  _form(schema, data, onChange) {
+    const f = this._follow(el("ha-form", { ".hass": this._hass, ".data": data, ".schema": schema, ".computeLabel": (s) => s.label ?? s.name, ".computeHelper": (s) => s.helper }));
+    f.addEventListener("value-changed", (ev) => { ev.stopPropagation(); f.data = ev.detail.value; onChange(ev.detail.value); });
+    return f;
+  }
+  // A clickable list row in the style of Home Assistant's lists (drawn here: HA renames its list elements).
+  _item({ icon, head, sub, end, onclick }) {
+    return el("div", { class: "item", role: "button", tabindex: 0, onclick, onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) onclick(); } },
+      el("ha-svg-icon", { class: "item-icon", ".path": icon }),
+      el("div", { class: "item-text" }, el("div", { class: "item-head", text: head }), el("div", { class: "item-sub" }, sub)),
+      end ? el("div", { class: "item-end", onclick: (e) => e.stopPropagation() }, end) : null);
+  }
+  // Rows of [label, ...values]; empty ones are left out.
+  _rows(rows) {
+    return el("div", { class: "kv" }, rows.filter(Boolean).map(([label, ...value]) => el("div", { class: "row" }, el("span", { text: label }), el("span", { class: "value" }, value))));
+  }
+  _modal(title, ...content) {
+    this._closeModal();
+    this._modalEl = el("div", { class: "modal", onkeydown: (e) => { if (e.key === "Escape") this._closeModal(); } },
+      el("div", { class: "box", role: "dialog" }, el("div", { class: "top" }, el("h2", { text: title }), this._icon(MDI.close, t("Close"), () => this._closeModal())), ...content.filter(Boolean)));
+    this.shadowRoot.append(this._modalEl);
+  }
+  // Closing the learn dialog also stops listening.
+  _closeModal() {
+    this._modalEl?.remove();
+    this._modalEl = null;
+    const listening = this._learn?.listening && this._data?.learning;
+    this._learn = null;
+    if (listening) this.ws("learn/stop").catch(() => {});
+  }
+  _cancel(label = t("Cancel")) { return el("ha-button", { appearance: "plain", onclick: () => this._closeModal() }, label); }
+  _confirm(title, text, label, work) {
+    this._modal(title, el("p", { text }), el("div", { class: "buttons" }, this._cancel(), el("ha-button", { variant: "danger", onclick: () => { this._closeModal(); work(); } }, label)));
+  }
+  _deviceField() {
+    return { name: "device", label: t("Remote"), helper: t("Choose a remote or type a new name"), required: true,
+      selector: { select: { mode: "dropdown", custom_value: true, options: this._data.devices.map((d) => ({ value: d.name, label: d.name })) } } };
+  }
+  _nameField() { return { name: "name", label: t("Button"), helper: t("for example Light"), required: true, selector: { text: {} } }; }
+  _named(names) {
+    if (names.device?.trim() && names.name?.trim()) return true;
+    this._toast(t("Fill in the remote and the button."));
+    return false;
+  }
+  // A button that sends something, and waits until it is sent.
+  _sendButton(values, { label = t("Send"), command = "send", ...attrs } = {}) {
+    const b = el("ha-button", { size: "small", appearance: "filled", ...attrs, onclick: async () => {
+      b.disabled = true;
+      const r = await this._do(() => this.ws(command, values));
+      b.disabled = false;
+      if (r) this._toast(r.confirmed ? t("Sent.") : t("The ESP32 did not confirm that it sent the signal."));
+    } }, label);
+    return b;
+  }
+
+  // ---------------------------------------------------------------- remotes
+  _remotesPage() {
+    this._items = new Map();
+    if (!this._data.devices.length) return [el("ha-card", {}, el("div", { class: "empty", text: t("No remotes yet. Press “Learn button” and then the button of a remote.") }))];
+    return [el("p", { class: "page-intro", text: t("Press a button on a remote and it lights up here.") }), ...this._data.devices.map((d) => el("ha-card", {},
+      el("div", { class: "card-header" }, el("h2", { text: d.name }),
+        this._icon(MDI.plus, t("Learn button"), () => this._learnDialog({ device: d.name })),
+        this._icon(MDI.edit, t("Rename"), () => this._renameDevice(d.name)),
+        this._icon(MDI.delete, t("Delete"), () => this._deleteDevice(d.name))),
+      d.buttons.length ? el("div", { class: "list" }, d.buttons.map((b) => {
+        const item = this._item({ icon: MDI.remote, head: b.name, onclick: () => this._open(b.key), end: this._sendButton({ key: b.key }), sub: [
+          b.codes.length > 1 ? chip(t("{n} codes", { n: b.codes.length })) : b.codes.length ? chip(b.codes[0], "code") : null,
+          b.send_mode === "raw" ? chip(t("recording")) : null,
+          b.same.length ? chip(t("same code"), "bad") : null,
+          b.unsure ? chip(t("check"), "warn") : null] });
+        this._items.set(b.key, item);
+        return item;
+      })) : el("div", { class: "empty small", text: t("No buttons yet.") })))];
+  }
+  _renameDevice(device) {
+    let name = device;
+    const save = async () => {
+      if (name?.trim() && await this._do(() => this.ws("device/rename", { device, name }), t("Saved."), this._notSaved)) this._closeModal();
+    };
+    this._modal(t("Rename {name}", { name: device }), this._form([{ name: "name", label: t("Name"), required: true, selector: { text: {} } }], { name }, (v) => { name = v.name; }),
+      el("div", { class: "buttons" }, this._cancel(), el("ha-button", { onclick: save }, t("Save"))));
+  }
+  _deleteDevice(device) {
+    this._confirm(t("Delete {name}?", { name: device }), t("Its buttons, their entities and their history are deleted too. Automations that use them stop working."), t("Delete"),
+      () => this._do(() => this.ws("device/delete", { device }), t("Deleted.")));
+  }
+
+  // ---------------------------------------------------------------- one button
+  _open(key) {
+    const b = key && this._button(key);
+    this._editing = b ? { key, draft: { name: b.name, device: this._deviceOf(key), send_mode: b.send_mode, ...(b.repeats ? { repeats: b.repeats } : {}) } } : null;
+    this._render();
+  }
+  _buttonPage() {
+    const ed = this._editing, b = this._button(ed.key);
+    const again = [t("Learn again"), () => this._learnDialog({ key: b.key })];
+    const both = b.codes.length && b.recording;
+    const about = !b.codes.length ? t("No code could be read from this remote, so its recording is sent.")
+      : b.codes.length > 1 ? t("This remote changes its code on every press. Only these codes, all heard from this button, are sent: each time the next one.") : t("This is the only code it ever sends.");
+    const sendModes = [{ value: "code", label: t("Code") }, { value: "raw", label: t("Recording (exactly as received)") }];
+    return [
+      b.same.length ? this._alert("warning", t("It sends the same code as {buttons}. One of them was learned with the wrong button.", { buttons: b.same.join(", ") }), again) : null,
+      b.unsure ? this._alert("warning", t("An earlier version may have changed its code, and that could not be checked. If it does something else, learn it again."), again) : null,
+      el("ha-card", {}, el("div", { class: "card-content" }, this._form([
+        { name: "name", label: t("Name"), required: true, selector: { text: {} } },
+        this._deviceField(),
+        { name: "repeats", label: t("Repeats"), helper: t("How many times in a row the signal is sent. Empty: as set under Radio."), selector: { number: { min: 1, max: 100, mode: "box" } } },
+        ...(both ? [{ name: "send_mode", label: t("Send as"), required: true, selector: { select: { mode: "dropdown", options: sendModes } } }] : []),
+      ], ed.draft, (v) => { ed.draft = v; }))),
+      el("ha-card", {},
+        el("div", { class: "card-header" }, el("h2", { text: t("Codes") }), el("ha-button", { appearance: "plain", onclick: again[1] }, again[0])),
+        el("p", { class: "intro", text: about }),
+        this._rows(b.codes.length ? b.codes.map((code) => [code, this._sendButton({ key: b.key, mode: "code", code }),
+          b.codes.length > 1 ? this._icon(MDI.delete, t("Forget this code"), () => this._forgetCode(b, code)) : null])
+          : [[t("Recording"), this._sendButton({ key: b.key, mode: "raw" })]])),
+      el("ha-card", {}, el("div", { class: "card-header" }, el("h2", { text: t("Details") })), this._rows([
+        b.entity_id && [t("Entity"), b.entity_id],
+        b.bits && [t("Bits"), String(b.bits)], b.protocol && [t("Protocol"), String(b.protocol)], b.pulse_length && [t("Pulse"), `${b.pulse_length} µs`],
+        b.recording ? [t("Recording"), t("{n} pulses", { n: b.recording }), both ? this._sendButton({ key: b.key, mode: "raw" }) : null] : null])),
+    ];
+  }
+  async _forgetCode(b, code) {
+    if (await this._do(() => this.ws("button/edit", { key: b.key, codes: b.codes.filter((c) => c !== code) }))) await this._reread();
+  }
+  // After a change made on the button's own page: draws it again, keeping what is being typed.
+  async _reread() {
+    this._data = await this.ws("get");
+    if (this._editing && !this._button(this._editing.key)) this._editing = null;
+    this._render();
+  }
+  async _saveButton() {
+    const { key, draft } = this._editing;
+    if (!this._named(draft)) return;
+    const change = { key, name: draft.name, device: draft.device, repeats: draft.repeats || null, send_mode: draft.send_mode };
+    if (await this._do(() => this.ws("button/edit", change), t("Saved."), this._notSaved)) { this._editing = null; await this._reread(); }
+  }
+  _deleteButton(key) {
+    this._confirm(t("Delete {name}?", { name: key }), t("Its entity is deleted too. Automations that use it stop working."), t("Delete"),
+      () => this._do(() => this.ws("button/delete", { key }), t("Deleted.")));
+  }
+
+  // ---------------------------------------------------------------- learning
+  // key: the button to learn again; without it, asks for the names of the new one first.
+  _learnDialog({ key, device = "" }) {
+    const names = { device, name: "" };
+    const start = () => this._listen({ key, device: names.device, name: key || names.name });
+    if (key) { start(); return; }
+    this._modal(t("Learn a button"), this._form([this._deviceField(), this._nameField()], { ...names }, (v) => Object.assign(names, { device: v.device || "", name: v.name || "" })),
+      el("div", { class: "buttons" }, this._cancel(), el("ha-button", { onclick: () => { if (this._named(names)) start(); } }, t("Next"))));
+  }
+  async _listen(learn, minRssi) {
+    const r = await this._do(() => this.ws("learn/start", { ...(learn.key ? { key: learn.key } : {}), ...(minRssi ? { min_rssi: minRssi } : {}) }));
+    if (!r) return;
+    this._data.learning = null; // so that opening this dialog over the previous one does not stop what just started
+    this._modal(t("Learn {name}", { name: learn.name }), this._learnBox = el("div"));
+    this._data.learning = r;
+    this._learn = { ...learn, listening: true };
+    this._drawLearn();
+  }
+  _drawLearn() {
+    const now = this._data.learning, box = this._learnBox, learn = this._learn;
+    if (!now) {
+      box.replaceChildren(el("p", { text: t("It stopped listening.") }), el("div", { class: "buttons" }, this._cancel(), el("ha-button", { onclick: () => this._listen(learn) }, t("Listen again"))));
+      return;
+    }
+    const left = ENOUGH - now.presses;
+    const text = !now.frames ? t("Listening…")
+      : !now.ok ? now.why.charAt(0).toUpperCase() + now.why.slice(1) + "."
+      : left > 1 ? t("Heard. Press it {n} more times, to see if its code changes.", { n: left }) : left === 1 ? t("Heard. Press it once more.")
+      : now.recording ? t("Ready to save: no code could be read, so it is saved as a recording.")
+      : now.rolling ? t("Ready to save: it changes its code, and {n} codes were heard. Press it more times to learn them all.", { n: now.codes.length }) : t("Ready to save: it always sends the same code.");
+    const save = el("ha-button", { onclick: () => this._saveLearned(save) }, t("Save"));
+    save.disabled = !now.ok || left > 0;
+    box.replaceChildren(
+      el("p", { text: t("Press the button on the remote {n} times, about once a second, close to the receiver.", { n: PRESSES }) }),
+      el("div", { class: "presses" }, Array.from({ length: PRESSES }, (_, i) => el("i", { class: i < now.presses ? "on" : "" }))),
+      el("p", { class: "heard-text", role: "status", text }),
+      el("div", { class: "chips" }, now.codes.map((c) => chip(c, "code"))),
+      now.same.length ? this._alert("warning", t("That is the code of {buttons}. Is this the right button?", { buttons: now.same.join(", ") })) : "",
+      now.frames ? "" : el("p", { class: "hint", text: t("Nothing is heard? Now only signals stronger than {dbm} dBm count.", { dbm: now.min_rssi }) }),
+      el("div", { class: "buttons" },
+        now.frames ? el("ha-button", { class: "left", appearance: "plain", onclick: () => this._listen(learn, now.min_rssi) }, t("Start over"))
+          : now.min_rssi > -100 ? el("ha-button", { class: "left", appearance: "plain", onclick: () => this._listen(learn, Math.max(-100, now.min_rssi - 15)) }, t("Accept weaker signals")) : null,
+        this._cancel(), save));
+  }
+  async _saveLearned(button) {
+    const learn = this._learn, { key, device, name } = learn;
+    button.disabled = true;
+    learn.listening = false; // what is heard meanwhile changes nothing here
+    const r = await this._do(() => this.ws("learn/save", key ? {} : { device, name }), null, this._notSaved);
+    if (!r) { learn.listening = true; this._drawLearn(); return; }
+    this._data.learning = null; // saving also stopped listening
+    if (this._editing) await this._reread();
+    this._modal(t("Saved."), el("p", { text: t("{name} is saved. Try it: does the right thing happen?", { name: r.key }) }),
+      el("div", { class: "buttons" }, this._sendButton({ key: r.key }, { label: t("Try it"), class: "left", size: undefined }),
+        el("ha-button", { appearance: "plain", onclick: () => this._learnDialog(key ? { key } : { device }) }, key ? t("Learn again") : t("Learn another")),
+        el("ha-button", { onclick: () => this._closeModal() }, t("Done"))));
+  }
+
+  // ---------------------------------------------------------------- signals
+  _signalName(s) { return s.key || (s.direction === "tx" ? s.code || t("Recording") : s.code ? t("Unknown signal") : t("Unreadable signal")); }
+  _signalsPage() {
+    this._signalsBox = el("div");
+    this._drawSignals();
+    return [el("ha-card", {}, el("div", { class: "card-header" }, el("h2", { text: t("Signals") })), el("p", { class: "intro", text: t("What the radio received and sent, newest first.") }), this._signalsBox)];
+  }
+  _drawSignals() {
+    if (!this._signalsBox || !this._data) return;
+    const list = this._data.signals;
+    this._signalsBox.replaceChildren(list.length ? el("div", { class: "list" }, list.map((s) => this._item({
+      icon: s.direction === "tx" ? MDI.sent : MDI.received, head: this._signalName(s), onclick: () => this._signalDialog(s),
+      sub: [fmtTime(s.time), s.direction === "tx" ? chip(t("sent")) : s.key ? null : chip(t("unknown"), "warn"), s.code ? chip(s.code, "code") : chip(t("{n} pulses", { n: s.pulses })),
+        s.count > 1 ? chip(`×${s.count}`) : null, s.rssi ? `${s.rssi} dBm` : null] })))
+      : el("div", { class: "empty", text: t("Nothing yet. Press a button on a remote.") }));
+  }
+  _signalDialog(s) {
+    const fresh = !s.key && s.direction === "rx";
+    let names = {};
+    const save = async () => {
+      if (this._named(names) && await this._do(() => this.ws("signal/save", { signal: s.id, device: names.device, name: names.name }), t("Saved."), this._notSaved)) this._closeModal();
+    };
+    const add = async () => {
+      if (await this._do(() => this.ws("signal/add", { signal: s.id, key: s.similar }), t("Saved."), this._notSaved)) this._closeModal();
+    };
+    this._modal(this._signalName(s),
+      this._rows([
+        [s.direction === "tx" ? t("Sent") : t("Received"), fmtTime(s.time)], s.code && [t("Code"), el("span", { class: "code", text: s.code })],
+        s.bits && [t("Bits"), String(s.bits)], s.protocol && [t("Protocol"), String(s.protocol)], s.pulses ? [t("Recording"), t("{n} pulses", { n: s.pulses })] : null,
+        s.rssi && [t("Strength"), `${s.rssi} dBm`], s.count > 1 && [t("Times"), String(s.count)]]),
+      s.similar ? this._alert("info", t("It looks like another press of {name}, if that remote changes its code. Add it only if that is the button you pressed.", { name: s.similar }), [t("Yes, it was {name}", { name: s.similar }), add]) : null,
+      fresh ? el("h3", { text: t("Save as a button") }) : null,
+      fresh ? el("p", { class: "hint", text: t("Learning it is safer: that also checks if the remote changes its code.") }) : null,
+      fresh ? this._form([this._deviceField(), this._nameField()], names, (v) => { names = v; }) : null,
+      el("div", { class: "buttons" }, this._sendButton({ signal: s.id }, { label: t("Send it again"), command: "signal/send", class: "left", appearance: "plain", size: undefined }),
+        this._cancel(t("Close")), fresh ? el("ha-button", { onclick: save }, t("Save")) : null));
+  }
+
+  // ---------------------------------------------------------------- radio
+  _radioPage() {
+    this._statusBox = el("ha-card");
+    this._drawStatus();
+    const settings = el("ha-card", {}, el("div", { class: "card-header" }, el("h2", { text: t("Settings") })));
+    this._drawSettings(settings);
+    return [this._statusBox, settings, el("ha-card", {}, el("div", { class: "card-header" }, el("h2", { text: t("Backup") })),
+      el("p", { class: "intro", text: t("All remotes and buttons in one file.") }),
+      el("div", { class: "actions" }, el("ha-button", { appearance: "filled", onclick: () => this._export() }, t("Export")), el("ha-button", { appearance: "plain", onclick: () => this._importDialog() }, t("Import…"))))];
+  }
+  _drawStatus() {
+    if (!this._statusBox || !this._data) return;
+    const s = this._data.status, update = this._update()?.attributes || {}, old = this._outdated();
+    const percent = update.update_percentage == null ? "" : `${Math.round(update.update_percentage)} %`;
+    this._statusBox.replaceChildren(el("div", { class: "card-header" }, el("h2", { text: t("Status") })),
+      this._rows([
+        [t("Connection"), s.port, chip(s.connected ? t("Connected") : t("Not connected"), s.connected ? "ok" : "bad")],
+        s.connected && s.firmware && [t("CC1101 radio"), chip(s.chip ? t("Found") : t("Not found"), s.chip ? "ok" : "bad")],
+        [t("Firmware"), s.firmware || "—", update.in_progress ? chip(t("Installing… {percent}", { percent })) : !s.firmware ? null : old ? chip(t("{version} available", { version: s.firmware_latest }), "warn") : chip(t("Up to date"), "ok")]]),
+      el("div", { class: "actions" },
+        s.update_entity && !update.in_progress && (old || !s.firmware) ? el("ha-button", { appearance: "filled", onclick: () => this._installDialog() }, t("Install…")) : null,
+        s.connected ? el("ha-button", { appearance: "plain", onclick: () => this._do(() => this.ws("radio/reset"), t("The radio was restarted.")) }, t("Restart the radio")) : null));
+  }
+  async _drawSettings(card) {
+    let r;
+    try { r = await this.ws("radio/get"); } catch (e) { card.append(el("div", { class: "empty", text: t("Something went wrong: {error}", { error: e.message }) })); return; }
+    const texts = {
+      port: [t("Serial port")], frequency: [t("Frequency")], modulation: [t("Modulation")], tx_power: [t("Transmit power")],
+      repeats: [t("Repeats"), t("How many times in a row a signal is sent, unless the button has its own number.")],
+      min_rssi: [t("Weakest signal"), t("Signals weaker than this are ignored.")], min_repeats: [t("Times received before it counts")], bandwidth: [t("Receiver bandwidth")],
+      rx_mode: [t("What to receive"), t("“All” also reports signals no code can be read from; buttons saved as a recording need it.")],
+    };
+    let settings = Object.fromEntries(r.schema.map((f) => [f.name, f.default]));
+    const schema = r.schema.map((f) => ({ ...f, label: texts[f.name]?.[0], helper: texts[f.name]?.[1] }));
+    card.append(el("div", { class: "card-content" }, this._form(schema, settings, (v) => { settings = v; })),
+      el("div", { class: "actions" }, el("ha-button", { onclick: () => this._do(() => this.ws("radio/set", { settings }), t("Saved."), this._notSaved) }, t("Save"))));
+  }
+  _installDialog() {
+    const s = this._data.status;
+    const install = () => {
+      this._closeModal();
+      if (this._tab !== "radio") this._navigate("radio");
+      this._do(() => this._hass.callService("update", "install", { entity_id: s.update_entity }), t("The firmware is installed."), t("Not installed: {error}", { error: "{error}" }));
+    };
+    this._modal(t("Install firmware {version}?", { version: s.firmware_latest }),
+      el("p", { text: t("It takes about a minute. Nothing can be sent or received meanwhile. If it does not start, hold the BOOT button of the ESP32 for two seconds just after pressing Install.") }),
+      el("div", { class: "buttons" }, this._cancel(), el("ha-button", { onclick: install }, t("Install"))));
+  }
+  async _export() {
+    const r = await this._do(() => this.ws("export"));
+    if (!r) return;
+    const url = URL.createObjectURL(new Blob([r.content], { type: "application/json" }));
+    el("a", { href: url, download: "rf-remotes.json" }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  _importDialog() {
+    const file = el("input", { type: "file", accept: ".json,application/json" });
+    let replace = false;
+    const go = async () => {
+      if (!file.files?.length) { this._toast(t("Choose a file.")); return; }
+      const content = await file.files[0].text();
+      const r = await this._do(() => this.ws("import", { content, replace }));
+      if (!r) return;
+      this._closeModal();
+      this._toast(t("{n} buttons imported.", { n: r.count }));
+    };
+    this._modal(t("Import a backup"), el("p", { text: t("Buttons with the same name are replaced.") }), file,
+      this._form([{ name: "replace", label: t("Delete all current remotes first"), selector: { boolean: {} } }], { replace }, (v) => { replace = !!v.replace; }),
+      el("div", { class: "buttons" }, this._cancel(), el("ha-button", { onclick: go }, t("Import"))));
+  }
+}
+
+customElements.define("rf-remotes-panel", RfRemotesPanel);

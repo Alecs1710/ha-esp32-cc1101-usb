@@ -1,0 +1,24 @@
+# Changelog
+
+## 4.0.0
+
+- **Fixed: a button could send another button's code** (the fan turned on instead of the light). Two things caused it:
+  - For many remotes, Home Assistant *calculated* the code to send from the learned one, and every press sent the next calculated code. On remotes where those codes are other buttons, those other buttons were pressed.
+  - Receiving a code that looked like a saved button's replaced the code saved for that button.
+
+  A button now only sends codes that were heard from that button while learning it, and receiving never changes what a button sends.
+- **Saved buttons are repaired.** The first start reads each button's original code back from its recording. A notification lists what was repaired, and the buttons that could not be checked and should be learned again. The old file is kept in `.storage`, with a name that ends in `_before_4`.
+- **New: the RF panel in the sidebar**, in English and Spanish:
+  - **Remotes:** every remote and its buttons, with Send, rename, move, repeats and delete. Press a button of a real remote and it lights up in the list.
+  - **Learning** shows every press as it is received. Press the button 5 times: that shows whether the remote changes its code, and all the codes heard are saved. It warns when another button was pressed, or when the code already belongs to a saved button.
+  - **Signals:** what was received and sent, to send again or save as a button.
+  - **Radio:** status, settings, firmware, export and import.
+- Remotes and buttons are managed in the panel now. **Configure** in Devices & services keeps the radio settings.
+- `send_command` and `delete_command` no longer guess when several remotes have a button with the same name: they say which ones, and take the new field `device`. `learn_command` also takes `device`, `repeats` and `min_rssi`.
+- Fixed: sending recordings (they were sent upside down, or not at all), `remote.send_command` with a saved button, the Reception mode select while learning, a firmware update reported as failed when it had worked, deleting a button also deleting the button with the same name of another remote, and reconnecting after changing the port.
+- The panel tells when the ESP32 did not confirm that it sent a signal.
+- **Firmware 4.0.0** (install it under RF → Radio; everything above also works with 3.8.7):
+  - Every command is checked when it arrives. One that lost or changed a character over USB is refused and sent again, instead of being sent as another code.
+  - It waits until the radio is ready before sending, so the first repeat is not cut off.
+  - A received code can no longer be mixed with the next one while it is being read, and messages of its two cores no longer get mixed.
+  - Codes of other protocols are sent the way that protocol needs. Protocol 1 (most remotes) is sent as before.

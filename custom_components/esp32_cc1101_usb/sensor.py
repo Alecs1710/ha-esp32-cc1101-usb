@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-import logging
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -12,14 +11,15 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from . import codes
 from .client import Esp32Cc1101Client
-from .const import CONF_PORT, DOMAIN, LEARN_STEPS
-
-_LOGGER = logging.getLogger(__name__)
+from .const import CONF_PORT, DOMAIN
+from .hub import RfHub
+from .texts import say
 
 
 async def async_setup_entry(
@@ -28,59 +28,24 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the ESP32 CC1101 sensor entities."""
-    entry_data = hass.data[DOMAIN][entry.entry_id]
-    client: Esp32Cc1101Client = entry_data["client"]
+    hub: RfHub = hass.data[DOMAIN][entry.entry_id]
+    client = hub.client
 
-    entities: list[SensorEntity] = [
+    @callback
+    def add(device: str) -> None:
+        sensor = hub.sensor_entities[codes.slug(device)] = Esp32DeviceLastButtonSensor(hub, device)
+        async_add_entities([sensor])
+
+    async_add_entities([
         Esp32LastCodeSensor(entry, client),
         Esp32RssiSensor(entry, client),
         Esp32ActiveFrequencySensor(entry, client),
         Esp32RadioStatusSensor(entry, client),
-        Esp32LearningSensor(hass, entry, client),
-    ]
-
-    saved_codes: dict[str, Any] = entry_data.get("saved_codes", {})
-    device_names: set[str] = set(saved_codes.get("__devices__", []))
-    for k, v in saved_codes.items():
-        if k.startswith("__"):
-            continue
-        if isinstance(v, dict) and v.get("device"):
-            device_names.add(v["device"].strip())
-        elif " - " in k:
-            device_names.add(k.split(" - ", 1)[0].strip())
-
-    created_device_sensors: dict[str, Esp32DeviceLastButtonSensor] = {}
-    for dev_name in sorted(list(device_names)):
-        if not dev_name:
-            continue
-        dev_sensor = Esp32DeviceLastButtonSensor(entry, dev_name, entry_data)
-        entities.append(dev_sensor)
-        created_device_sensors[dev_name.lower()] = dev_sensor
-
-    async_add_entities(entities)
-
-    def add_device_sensor(new_dev: str) -> None:
-        if not new_dev:
-            return
-        dev_lower = new_dev.lower()
-        if dev_lower not in created_device_sensors:
-            dev_sensor = Esp32DeviceLastButtonSensor(entry, new_dev, entry_data)
-            created_device_sensors[dev_lower] = dev_sensor
-            async_add_entities([dev_sensor])
-
-    async def remove_device_sensor(dev_to_remove: str) -> None:
-        if not dev_to_remove:
-            return
-        dev_lower = dev_to_remove.lower()
-        sensor = created_device_sensors.pop(dev_lower, None)
-        if sensor and getattr(sensor, "hass", None) is not None:
-            try:
-                await sensor.async_remove()
-            except Exception as err:
-                _LOGGER.debug("Could not remove device sensor for '%s': %s", dev_to_remove, err)
-
-    entry_data["add_device_sensor_callback"] = add_device_sensor
-    entry_data["remove_device_sensor_callback"] = remove_device_sensor
+        Esp32LearningSensor(entry, hub),
+    ])
+    for device in hub.devices():
+        add(device)
+    hub.add_sensor = add
 
 
 class Esp32LastCodeSensor(SensorEntity):
@@ -274,84 +239,49 @@ class Esp32RadioStatusSensor(SensorEntity):
 
 
 class Esp32LearningSensor(SensorEntity):
-    """Sensor reporting the status of multi-step code learning."""
+    """Whether a button is being learned."""
 
     _attr_has_entity_name = True
     _attr_name = "Learning Status"
     _attr_icon = "mdi:remote"
 
-    def __init__(
-        self, hass: HomeAssistant, entry: ConfigEntry, client: Esp32Cc1101Client
-    ) -> None:
-        self.hass = hass
-        self.entry = entry
-        self.client = client
+    def __init__(self, entry: ConfigEntry, hub: RfHub) -> None:
+        self.hub = hub
         self._attr_unique_id = f"esp32_cc1101_learning_{entry.entry_id}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
             name=f"ESP32 CC1101 USB ({entry.data.get(CONF_PORT, 'USB')})",
             manufacturer="Texas Instruments / ESP32",
             model="CC1101 + ESP32-WROOM-32",
-            sw_version=client.version,
+            sw_version=hub.client.version,
         )
 
     async def async_added_to_hass(self) -> None:
-        """Register client listener and learning update callback."""
-        self.async_on_remove(
-            self.client.register_listener(self._handle_client_update)
-        )
-        entry_data = self.hass.data.get(DOMAIN, {}).get(self.entry.entry_id, {})
-        entry_data["update_learning_sensor_callback"] = self.async_write_ha_state
+        """Follow the hub."""
+        self.async_on_remove(self.hub.listen(self._hub_changed))
 
-    def _handle_client_update(self, data: dict[str, Any]) -> None:
-        self.async_write_ha_state()
+    @callback
+    def _hub_changed(self, what: str) -> None:
+        if what in ("learning", "buttons"):
+            self.async_write_ha_state()
 
     @property
     def native_value(self) -> str:
         """Return learning state."""
-        entry_data = self.hass.data.get(DOMAIN, {}).get(self.entry.entry_id, {})
-        learning = entry_data.get("learning", {})
-        if learning.get("status"):
-            return str(learning["status"])
-
-        name = learning.get("name", "")
-        dev = learning.get("device", "")
-        label = f"{dev} - {name}" if dev else name
-        phase = learning.get("phase", "idle")
-
-        if learning.get("active"):
-            count = len(learning.get("samples", []))
-            if phase == "recording":
-                return f"Grabando '{label}' (Mantén 5s pulsado - {count} ráfagas)"
-            if phase == "verifying":
-                return f"Verificando '{label}' (Pulsa 1 vez para confirmar)"
-            return f"Aprendiendo '{label}'"
-
-        if phase == "done":
-            return f"Verificado y guardado '{label}'"
-        if phase == "failed":
-            return f"Fallo al capturar '{label}'"
-        if phase == "timeout":
-            return f"Tiempo agotado en verificación '{label}'"
-
-        saved = entry_data.get("saved_codes", {})
-        saved_commands = [k for k in saved if not k.startswith("__")]
-        return f"Inactivo ({len(saved_commands)} guardados)"
+        learning = self.hub.learning
+        if learning:
+            return say(self.hass, "state_learning", name=learning["name"], n=len(learning["frames"]))
+        return say(self.hass, "state_idle", n=len(codes.buttons(self.hub.saved)))
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return learning metadata."""
-        entry_data = self.hass.data.get(DOMAIN, {}).get(self.entry.entry_id, {})
-        saved = entry_data.get("saved_codes", {})
-        learning = entry_data.get("learning", {})
-        saved_commands = [k for k in saved if not k.startswith("__")]
+        learning = self.hub.learning
+        saved_commands = list(codes.buttons(self.hub.saved))
         return {
-            "learning_active": learning.get("active", False),
-            "learning_phase": learning.get("phase", "idle"),
-            "target_command": learning.get("name", ""),
-            "target_device": learning.get("device", ""),
-            "bursts_captured": len(learning.get("samples", [])),
-            "candidate_desc": learning.get("candidate_desc", ""),
+            "learning_active": learning is not None,
+            "target_command": learning["name"] if learning else "",
+            "bursts_captured": len(learning["frames"]) if learning else 0,
             "saved_commands_count": len(saved_commands),
             "saved_commands": saved_commands,
         }
@@ -365,54 +295,38 @@ class Esp32DeviceLastButtonSensor(SensorEntity):
     _attr_icon = "mdi:remote"
     _attr_force_update = True
 
-    def __init__(
-        self,
-        entry: ConfigEntry,
-        device_name: str,
-        entry_data: dict[str, Any],
-    ) -> None:
-        self.entry = entry
-        self._device_name = device_name
-        self._entry_data = entry_data
+    def __init__(self, hub: RfHub, device: str) -> None:
+        self._device_name = device
         self._last_button = "None"
         self._last_rssi: int | None = None
         self._last_code: Any = None
         self._reception_count = 0
         self._last_received_time = "Never"
-
-        slug_dev = device_name.lower().replace(" ", "_")
-        self._attr_unique_id = f"esp32_cc1101_dev_last_btn_{entry.entry_id}_{slug_dev}"
+        self._attr_unique_id = hub.sensor_uid(device)
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{entry.entry_id}_dev_{slug_dev}")},
-            name=device_name,
+            identifiers={hub.device_ident(device)},
+            name=device,
             manufacturer="ESP32 CC1101 RF",
             model="Learned RF Device",
-            via_device=(DOMAIN, entry.entry_id),
+            via_device=(DOMAIN, hub.entry.entry_id),
         )
         self._attr_native_value = "None"
-        listeners = self._entry_data.setdefault("device_button_listeners", {})
-        listeners[self._device_name.lower()] = self.on_button_received
 
-    async def async_added_to_hass(self) -> None:
-        """Register listener for passive over-the-air RF button presses."""
-        listeners = self._entry_data.setdefault("device_button_listeners", {})
-        listeners[self._device_name.lower()] = self.on_button_received
-
+    @callback
     def on_button_received(self, cmd_name: str, rssi: int | None, code: Any) -> None:
         """Handle signal received over the air for this device."""
         self._last_button = cmd_name
         self._last_rssi = rssi
         self._last_code = code
         self._reception_count += 1
-        self._last_received_time = datetime.now().strftime("%H:%M:%S")
+        now = datetime.now()
+        # High-resolution timestamp (%H:%M:%S.%f formatted to hundredths of a second)
+        # guarantees that rapid consecutive presses in the same calendar second produce
+        # distinct states and immediate visual updates in Home Assistant frontend and automations.
+        self._last_received_time = now.strftime("%H:%M:%S.%f")[:-4]
         self._attr_native_value = f"{cmd_name} ({self._last_received_time})"
-        if getattr(self, "hass", None) is not None:
+        if self.hass:
             self.async_write_ha_state()
-
-    @property
-    def native_value(self) -> str:
-        """Return the name and timestamp of the last button pressed."""
-        return self._attr_native_value
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -427,4 +341,3 @@ class Esp32DeviceLastButtonSensor(SensorEntity):
             "reception_count": self._reception_count,
             "last_received": self._last_received_time,
         }
-

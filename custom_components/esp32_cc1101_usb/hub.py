@@ -1,0 +1,591 @@
+"""One transceiver and its saved buttons: sending, receiving, learning and keeping Home Assistant's devices in step.
+
+Everything that sends a saved button (its entity, the remote, the actions, the panel) goes through async_send, and
+everything that changes one through the methods below. codes.py decides which code that is.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import Callable
+import copy
+from datetime import datetime
+import json
+import logging
+import os
+import time
+from typing import Any
+
+from homeassistant.components import persistent_notification
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.storage import Store
+
+from . import codes
+from .client import Esp32Cc1101Client
+from .const import DOMAIN, LEARN_MIN_RSSI, RX_MODE_LEARN, STORAGE_KEY, STORAGE_VERSION
+from .flasher import flash_firmware_sync
+from .texts import error, say
+
+_LOGGER = logging.getLogger(__name__)
+
+# What learning sets on a button; the rest (repeats, send_mode, names) is the user's.
+SIGNAL_KEYS = ("type", "code", "codes", "last", "bits", "protocol", "pulse_length", "inverted", "raw", "guess", "unsure")
+LEARN_TIMEOUT = 120
+LEARN_PRESSES = 4  # 5 are asked for; one may be missed
+SAME_PRESS_S = 1.0
+
+
+class RfHub:
+    """A transceiver, its buttons and what it received lately."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: Esp32Cc1101Client) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.client = client
+        self.store: Store = Store(hass, STORAGE_VERSION, f"{STORAGE_KEY}_{entry.entry_id}")
+        self.saved: dict[str, Any] = {}
+        self.signals: deque[dict[str, Any]] = deque(maxlen=100)
+        self.learning: dict[str, Any] | None = None
+        self.add_button: Callable[[str], None] | None = None  # set by the button and sensor platforms
+        self.add_sensor: Callable[[str], None] | None = None
+        self.button_entities: dict[str, Any] = {}  # by button key
+        self.sensor_entities: dict[str, Any] = {}  # by device slug
+        self._listeners: list[Callable[[str], None]] = []
+        self._signal_id = 0
+
+    # ---------------------------------------------------------------- storage
+
+    async def async_load(self) -> None:
+        """Read the saved buttons, and repair those saved by versions before 4.0."""
+        self.saved = await self.store.async_load() or {}
+        if self.saved.get(codes.FORMAT_KEY) == codes.FORMAT:
+            return
+        before = copy.deepcopy(self.saved)
+        changed = codes.upgrade(self.saved)
+        if before:
+            await Store(self.hass, STORAGE_VERSION, f"{STORAGE_KEY}_{self.entry.entry_id}_before_4").async_save(before)
+        await self._save()
+        unsure = [k for k, v in codes.buttons(self.saved).items() if v.get("unsure")]
+        for c in changed:
+            _LOGGER.warning("Button '%s' is back to the code it was learned with: %X instead of %X", c["key"], c["new"], c["old"])
+        text = []
+        if changed:
+            text.append(say(self.hass, "repaired", buttons="\n".join(f"- {c['key']}" for c in changed)))
+        if unsure:
+            text.append(say(self.hass, "relearn", buttons=", ".join(unsure)))
+        if text:
+            persistent_notification.async_create(self.hass, "\n\n".join(text), say(self.hass, "repaired_title"), f"{DOMAIN}_repaired_{self.entry.entry_id}")
+
+    async def _save(self) -> None:
+        await self.store.async_save(self.saved)
+
+    async def async_close(self) -> None:
+        """Home Assistant unloads the transceiver."""
+        await self.async_stop_learning()
+        await self._save()
+        await self.client.async_stop()
+        self._changed("closed")
+
+    # ---------------------------------------------------------------- telling the panel and the sensors
+
+    @callback
+    def listen(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        """Calls listener("buttons" | "signals" | "learning" | "status") when that changed, and "closed" at the end."""
+        self._listeners.append(listener)
+        return lambda: self._listeners.remove(listener) if listener in self._listeners else None
+
+    @callback
+    def _changed(self, what: str) -> None:
+        for listener in list(self._listeners):
+            listener(what)
+
+    def _log(self, direction: str, frame: dict[str, Any], key: str | None) -> None:
+        """Keep a signal in the list. A held button is one signal, counted."""
+        last = self.signals[-1] if self.signals else None
+        now = time.monotonic()
+        if last and last["direction"] == direction == "rx" and last["code"] == frame["code"] and last["key"] == key and now - last["at"] < SAME_PRESS_S:
+            last |= {"at": now, "count": last["count"] + 1, "rssi": frame.get("rssi")}
+        else:
+            self._signal_id += 1
+            self.signals.append({**frame, "id": self._signal_id, "at": now, "time": datetime.now().astimezone().isoformat(), "direction": direction, "key": key, "count": 1})
+        self._changed("signals")
+
+    # ---------------------------------------------------------------- receiving
+
+    @callback
+    def handle_client_event(self, data: dict[str, Any]) -> None:
+        """Everything the ESP32 reports."""
+        if data["type"] not in ("rx_code", "rx_raw"):
+            self._changed("status")
+            return
+        payload = data["payload"]
+        frame = {
+            "code": codes.to_int(payload.get("code")),
+            "bits": payload.get("bits"),
+            "protocol": payload.get("protocol"),
+            "pulse_length": payload.get("pulse_length"),
+            "inverted": bool(payload.get("inv")),
+            "raw": payload.get("raw") or "",
+            "rssi": payload.get("rssi"),
+        }
+        if self.learning:
+            if frame["rssi"] is None or frame["rssi"] >= self.learning["min_rssi"]:
+                self.learning["frames"].append({**frame, "time": time.monotonic()})
+                self._changed("learning")
+            return
+        self._received(frame)
+
+    def _received(self, frame: dict[str, Any]) -> None:
+        """Find the button a signal belongs to, and report that it was pressed."""
+        code = frame["code"]
+        key = codes.match_code(self.saved, code, frame["bits"]) if code is not None else codes.match_raw(self.saved, frame["raw"])
+        self._log("rx", frame, key)
+        if not key:
+            return
+        button = self.saved[key]
+        if code in (button.get("codes") or ()) and button.get("last") != code:
+            button["last"] = code  # Home Assistant continues after the remote's last press
+            self.store.async_delay_save(lambda: self.saved, 10)
+        _LOGGER.debug("Remote button pressed: %s (%s dBm)", key, frame["rssi"])
+        self.hass.bus.async_fire(
+            f"{DOMAIN}_button_pressed",
+            {
+                "device": button["device"],
+                "command": button["command"],
+                "code": code if code is not None else frame["raw"],
+                "rssi": frame["rssi"],
+                "timestamp": datetime.now().isoformat(),
+            },
+        )
+        sensor = self.sensor_entities.get(codes.slug(button["device"]))
+        if sensor:
+            sensor.on_button_received(button["command"], frame["rssi"], code if code is not None else frame["raw"])
+
+    # ---------------------------------------------------------------- sending
+
+    def find(self, name: str, device: str | None = None) -> str:
+        """The button a name means: "Fan - Light", "Light" (if only one device has it) or its entity id."""
+        found = codes.find(self.saved, name, device)
+        if not found:
+            registry = er.async_get(self.hass)
+            for key in codes.buttons(self.saved):
+                entity = registry.async_get(registry.async_get_entity_id("button", DOMAIN, self.button_uid(key)) or "")
+                if entity and (entity.entity_id == name.strip() or (entity.name or "").lower() == name.strip().lower()):
+                    found.append(key)
+        if not found:
+            raise error(self.hass, "no_button", name=f"{device} - {name}" if device else name)
+        if len(found) > 1:
+            raise error(self.hass, "which_button", name=name, buttons=", ".join(found))
+        return found[0]
+
+    def button(self, key: str) -> dict[str, Any]:
+        """A saved button."""
+        button = codes.buttons(self.saved).get(key)
+        if button is None:
+            raise error(self.hass, "no_button", name=key)
+        return button
+
+    async def async_send(self, key: str, repeats: int | None = None, mode: str | None = None, code: int | None = None) -> bool:
+        """Send a saved button. Returns whether the ESP32 confirmed it. A code can be picked from the button's own."""
+        button = self.button(key)
+        repeats = repeats or button.get("repeats")
+        mode = mode or button.get("send_mode") or ("code" if button.get("code") is not None else "raw")
+        if mode == "raw":
+            if not button.get("raw"):
+                raise error(self.hass, "no_raw", name=key)
+            frame = {"code": None, "bits": None, "raw": button["raw"]}
+            ok = await self.client.async_send_raw(button["raw"], repeats)
+        else:
+            own = codes.own_codes(button)
+            code = codes.next_code(button) if code is None else code
+            if code is None:
+                raise error(self.hass, "no_code", name=key)
+            if code not in own:
+                raise error(self.hass, "not_its_code", name=key)
+            if len(own) > 1:
+                button["last"] = code
+                self.store.async_delay_save(lambda: self.saved, 10)
+            frame = {"code": code, **{k: button.get(k) for k in ("bits", "protocol", "pulse_length", "inverted", "raw")}}
+            ok = await self._send_code(frame, repeats)
+        self._log("tx", frame, key)
+        return ok
+
+    async def _send_code(self, frame: dict[str, Any], repeats: int | None = None) -> bool:
+        return await self.client.async_send_code(
+            frame["code"], frame.get("bits") or 24, frame.get("protocol") or 1, frame.get("pulse_length") or 350, repeats, bool(frame.get("inverted"))
+        )
+
+    def signal(self, signal_id: int) -> dict[str, Any]:
+        """A signal of the list."""
+        found = next((s for s in self.signals if s["id"] == signal_id), None)
+        if found is None:
+            raise error(self.hass, "no_signal")
+        return found
+
+    async def async_send_signal(self, signal_id: int) -> bool:
+        """Send a received signal again, exactly as it was."""
+        s = self.signal(signal_id)
+        ok = await (self._send_code(s) if s["code"] is not None else self.client.async_send_raw(s["raw"]))
+        self._log("tx", {k: s.get(k) for k in ("code", "bits", "protocol", "pulse_length", "inverted", "raw")}, s["key"])
+        return ok
+
+    # ---------------------------------------------------------------- learning
+
+    async def async_start_learning(self, min_rssi: int | None = None, replacing: str | None = None, name: str = "") -> None:
+        """Collect signals until async_save_learned or async_stop_learning."""
+        if replacing:
+            self.button(replacing)
+        if self.learning:
+            self.learning["timer"].cancel()
+            previous = self.learning["previous"]
+        else:
+            previous = {"min_rssi": self.client.min_rssi, "rx_mode": self.client.rx_mode}
+        min_rssi = LEARN_MIN_RSSI if min_rssi is None else min_rssi
+        timer = self.hass.loop.call_later(LEARN_TIMEOUT, lambda: self.hass.async_create_task(self.async_stop_learning()))
+        self.learning = {"frames": [], "min_rssi": min_rssi, "replacing": replacing, "name": name or replacing or "", "previous": previous, "timer": timer}
+        try:
+            await self.client.async_set_config(min_rssi=min_rssi, rx_mode=RX_MODE_LEARN)
+        except Exception:
+            timer.cancel()
+            self.learning = None
+            self.client.min_rssi, self.client.rx_mode = previous["min_rssi"], previous["rx_mode"]
+            raise
+        self._changed("learning")
+
+    async def async_stop_learning(self) -> None:
+        """Back to normal receiving."""
+        if not self.learning:
+            return
+        learning, self.learning = self.learning, None
+        learning["timer"].cancel()
+        if self.client.connected:
+            await self.client.async_set_config(**learning["previous"])
+        else:
+            self.client.min_rssi, self.client.rx_mode = learning["previous"]["min_rssi"], learning["previous"]["rx_mode"]
+        self._changed("learning")
+
+    def heard(self) -> dict[str, Any] | None:
+        """What was learned so far (codes.analyse), or None when not learning."""
+        return codes.analyse(self.learning["frames"], self.saved, self.learning["replacing"]) if self.learning else None
+
+    async def async_save_learned(self, device: str = "", command: str = "", repeats: int | None = None) -> str:
+        """Save what was learned as a new button, or in the button being learned again."""
+        heard = self.heard()
+        if heard is None:
+            raise error(self.hass, "not_learning")
+        replacing = self.learning["replacing"]
+        if not heard["ok"]:
+            raise error(self.hass, "learn_failed", name=replacing or command, reason=self.why(heard))
+        key = await self.async_save_button(device, command, heard["button"], repeats, replacing)
+        await self.async_stop_learning()
+        return key
+
+    def why(self, heard: dict[str, Any]) -> str:
+        """Why nothing could be learned."""
+        return say(self.hass, heard["reason"], other=heard["other"])
+
+    async def async_learn(self, command: str, device: str | None = None, repeats: int | None = None, min_rssi: int | None = None) -> None:
+        """Learn a button without the panel (learn_command): guided by a notification, saved by itself."""
+        device = (device or "").strip() or codes.DEFAULT_DEVICE
+        name = f"{device} - {command.strip()}"
+        existing = next((k for k in codes.buttons(self.saved) if codes.slug(k) == codes.slug(name)), None)
+        note = f"{DOMAIN}_learning_{self.entry.entry_id}"
+        title = say(self.hass, "learn_title", name=name)
+        await self.async_start_learning(min_rssi, existing, name)
+        persistent_notification.async_create(self.hass, say(self.hass, "learn_start"), title, note)
+        try:
+            for _ in range(40):
+                await asyncio.sleep(0.5)
+                if not self.learning:
+                    return
+                frames = self.learning["frames"]
+                if frames and time.monotonic() - frames[-1]["time"] > 3:
+                    heard = self.heard()
+                    if heard["ok"] and heard["presses"] >= LEARN_PRESSES:
+                        break
+            heard = self.heard()
+            if heard["ok"]:
+                key = await self.async_save_learned(device, command, repeats)
+                text = say(self.hass, "learn_done", name=key, codes=", ".join(heard["codes"]) or "raw")
+                same = codes.same_code_as(self.saved, key)
+                if same:
+                    text += "\n\n" + say(self.hass, "same_code", buttons=", ".join(same))
+            else:
+                text = say(self.hass, "learn_failed", name=name, reason=self.why(heard))
+            persistent_notification.async_create(self.hass, text, title, note)
+        finally:
+            await self.async_stop_learning()
+
+    # ---------------------------------------------------------------- buttons
+
+    def _names(self, device: str, command: str) -> tuple[str, str, str]:
+        device, command = device.strip(), command.strip()
+        if not device or not command:
+            raise error(self.hass, "need_names")
+        # One spelling per device: "fan" is the existing "Fan".
+        device = next((d for d in self.saved[codes.DEVICES_KEY] if codes.slug(d) == codes.slug(device)), device)
+        return device, command, f"{device} - {command}"
+
+    def _check_free(self, key: str, but: str | None = None) -> None:
+        if any(codes.slug(k) == codes.slug(key) for k in codes.buttons(self.saved) if k != but):
+            raise error(self.hass, "button_exists", name=key)
+
+    async def async_save_button(self, device: str, command: str, signal: dict[str, Any], repeats: int | None = None, replacing: str | None = None) -> str:
+        """Save a learned signal as a new button, or replace the signal of an existing one."""
+        if replacing:
+            key, button = replacing, self.button(replacing)
+            for k in (*SIGNAL_KEYS, "send_mode"):
+                button.pop(k, None)
+        else:
+            device, command, key = self._names(device, command)
+            self._check_free(key)
+            button = self.saved[key] = {"device": device, "command": command}
+        button.update({k: signal[k] for k in SIGNAL_KEYS if signal.get(k) is not None})
+        if repeats:
+            button["repeats"] = int(repeats)
+        codes.claim(self.saved, key)
+        await self._save()
+        if not replacing:
+            await self.async_add_device(button["device"])
+            if self.add_button:
+                self.add_button(key)
+        self._buttons_changed()
+        return key
+
+    async def async_save_signal(self, signal_id: int, device: str, command: str) -> str:
+        """Save a signal of the list as a new button."""
+        s = self.signal(signal_id)
+        return await self.async_save_button(device, command, {**s, "type": "raw" if s["code"] is None else "code"})
+
+    async def async_add_signal(self, signal_id: int, key: str) -> None:
+        """Tell that a signal of the list is another press of a button whose remote changes its code."""
+        s, button = self.signal(signal_id), self.button(key)
+        if s["code"] is None or button.get("code") is None or s["bits"] != button.get("bits"):
+            raise error(self.hass, "different_remote", name=key)
+        codes.set_codes(button, [*codes.own_codes(button), s["code"]])
+        codes.claim(self.saved, key)
+        for old in self.signals:
+            if old["code"] == s["code"]:
+                old["key"] = key
+        await self._save()
+        self._buttons_changed()
+        self._changed("signals")
+
+    async def async_edit_button(self, key: str, change: dict[str, Any]) -> str:
+        """Change a button's device, command, repeats, send_mode or codes. Its entity keeps its id and history."""
+        button = self.button(key)
+        device, command, new = self._names(change.get("device", button["device"]), change.get("command", button["command"]))
+        if device == button["device"] and command == button["command"]:
+            new = key
+        else:
+            self._check_free(new, key)
+        if change.get("repeats"):
+            button["repeats"] = int(change["repeats"])
+        elif "repeats" in change:
+            button.pop("repeats", None)
+        if change.get("send_mode") in ("code", "raw"):
+            button["send_mode"] = change["send_mode"]
+        if change.get("codes"):
+            own = set(codes.own_codes(button))
+            keep = [c for c in change["codes"] if c in own]
+            if not keep:
+                raise error(self.hass, "not_its_code", name=key)
+            if set(keep) != own:
+                codes.set_codes(button, keep)
+        button |= {"device": device, "command": command}
+        if new != key:
+            self.saved = {new if k == key else k: v for k, v in self.saved.items()}
+            await self.async_add_device(device)
+            await self._move_button(key, new)
+        await self._save()
+        self._buttons_changed()
+        return new
+
+    async def async_delete_button(self, key: str) -> None:
+        """Delete a button and its entity."""
+        self.button(key)
+        del self.saved[key]
+        entity = self.button_entities.pop(key, None)
+        registry = er.async_get(self.hass)
+        entity_id = registry.async_get_entity_id("button", DOMAIN, self.button_uid(key))
+        if entity_id:
+            registry.async_remove(entity_id)
+        elif entity and entity.hass:
+            await entity.async_remove(force_remove=True)
+        await self._save()
+        self._buttons_changed()
+
+    def _buttons_changed(self) -> None:
+        for entity in self.button_entities.values():
+            if entity.hass:
+                entity.async_write_ha_state()
+        self._changed("buttons")
+
+    def button_uid(self, key: str) -> str:
+        """The unique id of a button's entity."""
+        return f"esp32_cc1101_cmd_{self.entry.entry_id}_{codes.slug(key)}"
+
+    def sensor_uid(self, device: str) -> str:
+        """The unique id of a device's "last button pressed" sensor."""
+        return f"esp32_cc1101_dev_last_btn_{self.entry.entry_id}_{codes.slug(device)}"
+
+    def device_ident(self, device: str) -> tuple[str, str]:
+        """A device's identifier in the device registry."""
+        return (DOMAIN, f"{self.entry.entry_id}_dev_{codes.slug(device)}")
+
+    async def _rename_entity(self, entities: dict[str, Any], old: str, platform: str, old_uid: str, new_uid: str) -> None:
+        """Take an entity out to add it again under its new unique id; the registry keeps its id, name and history."""
+        entity = entities.pop(old, None)
+        if entity and entity.hass:
+            await entity.async_remove()
+        registry = er.async_get(self.hass)
+        entity_id = registry.async_get_entity_id(platform, DOMAIN, old_uid)
+        if entity_id and old_uid != new_uid:
+            stale = registry.async_get_entity_id(platform, DOMAIN, new_uid)
+            if stale:
+                registry.async_remove(stale)
+            registry.async_update_entity(entity_id, new_unique_id=new_uid)
+
+    async def _move_button(self, old: str, new: str) -> None:
+        await self._rename_entity(self.button_entities, old, "button", self.button_uid(old), self.button_uid(new))
+        if self.add_button:
+            self.add_button(new)
+
+    # ---------------------------------------------------------------- devices
+
+    def devices(self) -> list[str]:
+        """All devices, also those without buttons."""
+        return sorted(self.saved[codes.DEVICES_KEY], key=str.lower)
+
+    def device(self, name: str) -> str:
+        """A device as it is spelled here."""
+        found = next((d for d in self.devices() if codes.slug(d) == codes.slug(name.strip())), None)
+        if found is None:
+            raise error(self.hass, "no_device", name=name)
+        return found
+
+    def register_device(self, name: str) -> dr.DeviceEntry:
+        """The device in Home Assistant's registry."""
+        return dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.entry.entry_id,
+            identifiers={self.device_ident(name)},
+            name=name,
+            manufacturer="ESP32 CC1101 RF",
+            model="Learned RF Device",
+            via_device=(DOMAIN, self.entry.entry_id),
+        )
+
+    async def async_add_device(self, name: str) -> None:
+        """Make a device if it does not exist yet."""
+        if any(codes.slug(d) == codes.slug(name) for d in self.saved[codes.DEVICES_KEY]):
+            return
+        self.saved[codes.DEVICES_KEY].append(name)
+        await self._save()
+        self.register_device(name)
+        if self.add_sensor:
+            self.add_sensor(name)
+        self._changed("buttons")
+
+    async def async_rename_device(self, name: str, new: str) -> None:
+        """Rename a device and its buttons. Entities keep their ids and history."""
+        old, new = self.device(name), new.strip()
+        if not new:
+            raise error(self.hass, "need_names")
+        if new == old:
+            return
+        if any(codes.slug(d) == codes.slug(new) for d in self.devices() if d != old):
+            raise error(self.hass, "device_exists", name=new)
+        registry = dr.async_get(self.hass)
+        entry = registry.async_get_device(identifiers={self.device_ident(old)})
+        if entry:
+            registry.async_update_device(entry.id, name=new, new_identifiers={self.device_ident(new)})
+        self.saved[codes.DEVICES_KEY] = [new if d == old else d for d in self.saved[codes.DEVICES_KEY]]
+        moved = {}
+        for key, button in codes.buttons(self.saved).items():
+            if codes.slug(button["device"]) == codes.slug(old):
+                button["device"] = new
+                moved[key] = f"{new} - {button['command']}"
+        self.saved = {moved.get(k, k): v for k, v in self.saved.items()}
+        for key, new_key in moved.items():
+            await self._move_button(key, new_key)
+        await self._rename_entity(self.sensor_entities, codes.slug(old), "sensor", self.sensor_uid(old), self.sensor_uid(new))
+        if self.add_sensor:
+            self.add_sensor(new)
+        await self._save()
+        self._buttons_changed()
+
+    async def async_delete_device(self, name: str, registry: bool = True) -> None:
+        """Delete a device and its buttons. registry=False when Home Assistant is already removing it."""
+        name = self.device(name)
+        for key, button in list(codes.buttons(self.saved).items()):
+            if codes.slug(button["device"]) == codes.slug(name):
+                await self.async_delete_button(key)
+        self.saved[codes.DEVICES_KEY] = [d for d in self.saved[codes.DEVICES_KEY] if d != name]
+        self.sensor_entities.pop(codes.slug(name), None)
+        await self._save()
+        if registry:
+            devices = dr.async_get(self.hass)
+            entry = devices.async_get_device(identifiers={self.device_ident(name)})
+            if entry:
+                devices.async_remove_device(entry.id)
+        self._changed("buttons")
+
+    # ---------------------------------------------------------------- export and import
+
+    def export(self) -> str:
+        """All devices and buttons, as a file to keep or import elsewhere."""
+        return json.dumps(
+            {"version": 2, "exported_at": datetime.now().isoformat(timespec="seconds"), "devices": self.devices(), "buttons": codes.buttons(self.saved)},
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    async def async_import(self, text: str, replace: bool = False) -> int:
+        """Add the buttons of an export; those with the same name are replaced. Returns how many."""
+        try:
+            data = json.loads(text)
+            found = data.get("buttons", {k: v for k, v in data.items() if not k.startswith("__")})
+            new = {k.strip(): v for k, v in found.items() if isinstance(v, (dict, str)) and k.strip() and not k.startswith("__")}
+            new[codes.DEVICES_KEY] = list(data.get("devices") or data.get(codes.DEVICES_KEY) or [])
+            if data.get("version") == 2:
+                new[codes.FORMAT_KEY] = codes.FORMAT
+            codes.upgrade(new)
+        except (ValueError, AttributeError, TypeError) as e:
+            raise error(self.hass, "bad_import") from e
+        usable = {k: v for k, v in codes.buttons(new).items() if codes.own_codes(v) or v.get("raw")}
+        if not usable:
+            raise error(self.hass, "bad_import")
+        if replace:
+            for device in self.devices():
+                await self.async_delete_device(device)
+        for device in new[codes.DEVICES_KEY]:
+            await self.async_add_device(device)
+        for key, button in usable.items():
+            existing = next((k for k in codes.buttons(self.saved) if codes.slug(k) == codes.slug(key)), None)
+            if existing:
+                button |= {k: self.saved[existing][k] for k in ("device", "command")}
+            self.saved[existing or key] = button
+            if not existing and self.add_button:
+                self.add_button(key)
+        await self._save()
+        self._buttons_changed()
+        return len(usable)
+
+    # ---------------------------------------------------------------- firmware
+
+    async def async_flash(self, path: str, progress: Callable[[str], None] | None = None) -> None:
+        """Install a firmware file on the ESP32, and connect again."""
+        if not os.path.isfile(path):
+            raise FileNotFoundError(path)
+        await self.async_stop_learning()
+        await self.client.async_enter_bootloader()
+        await self.client.async_stop()
+        try:
+            await self.hass.async_add_executor_job(flash_firmware_sync, self.client.port, path, 460800, progress)
+            await asyncio.sleep(2)  # until the ESP32 has started again
+        finally:
+            await self.client.async_start()

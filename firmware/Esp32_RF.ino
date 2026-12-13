@@ -5,7 +5,7 @@
 #include <freertos/queue.h>
 #include "EspRCSwitch.h"
 
-#define FW_VERSION "3.8.7"
+#define FW_VERSION "4.0.0"
 #define UART_BAUD_RATE 460800
 
 // Hardware Pin Configuration
@@ -17,6 +17,7 @@ const int pinGDO0_TX = 16; // Green (TX modulation)
 const int pinGDO2_RX = 17; // 8th wire (demodulated RX signal)
 
 #define MAX_EDGES 512
+#define MAX_LINE 4096 // a tx_raw command with MAX_EDGES pulses fits
 
 enum TxCmdType {
   CMD_TX_CODE = 1,
@@ -30,6 +31,7 @@ struct TxCommand {
   uint64_t code;
   uint8_t bits;
   uint8_t protocol;
+  bool inverted;
   uint16_t pulse_len;
   int repeats;
   int gap;
@@ -50,6 +52,10 @@ volatile int rx_mode = 0; // 0 = Decoded Only, 1 = All, 2 = Learn Mode
 volatile int min_rssi_threshold = -75;
 volatile int min_consecutive_repeats = 1;
 
+// What the radio last said. Only core 1 talks to the radio: two cores on its SPI bus at once would garble both.
+volatile byte radio_state = 0;
+volatile bool chip_detected = false;
+
 EspRCSwitch mySwitch;
 unsigned long last_watchdog_millis = 0;
 
@@ -59,8 +65,65 @@ unsigned int last_rx_bits = 0;
 unsigned long last_rx_time_ms = 0;
 #define DUPLICATE_AVOID_MS 150
 
+// ==========================================
+// MESSAGES TO HOME ASSISTANT
+// ==========================================
+
+// Writes a line in one piece. Both cores write; in several pieces their lines would end up mixed.
+void sendLine(String line) {
+  line += "\r\n";
+  Serial.print(line);
+}
+
+void sendError(const char* message) {
+  sendLine(String("{\"event\":\"error\",\"message\":\"") + message + "\"}");
+}
+
+void sendStatus(const char* event) {
+  String s;
+  s.reserve(320);
+  s += "{\"event\":\"";
+  s += event;
+  s += "\",\"status\":\"ok\",\"version\":\"" FW_VERSION "\",\"chip_detected\":";
+  s += chip_detected ? "true" : "false";
+  s += ",\"freq\":";
+  s += String((float)current_freq, 2);
+  s += ",\"mod\":";
+  s += String((int)current_mod);
+  s += ",\"bw\":";
+  s += String((float)current_bw, 1);
+  s += ",\"pa\":";
+  s += String((int)current_pa);
+  s += ",\"min_rssi\":";
+  s += String((int)min_rssi_threshold);
+  s += ",\"min_repeats\":";
+  s += String((int)min_consecutive_repeats);
+  s += ",\"rx_mode\":";
+  s += String((int)rx_mode);
+  s += ",\"baud\":";
+  s += String((int)UART_BAUD_RATE);
+  s += ",\"core_pipeline\":\"dual\",\"radio_state\":";
+  s += String((int)radio_state);
+  s += "}";
+  sendLine(s);
+}
+
+void appendPulses(String& line, const unsigned int* pulses, unsigned int count) {
+  line += ",\"raw\":\"";
+  for (unsigned int i = 0; i < count; i++) {
+    if (i > 0) line += ",";
+    line += String(pulses[i]);
+  }
+  line += "\"}";
+}
+
+// ==========================================
+// CORE 1: HARDWARE & RADIO CONTROL PLANE
+// ==========================================
+
 byte getRadioState() {
-  return ELECHOUSE_cc1101.SpiReadStatus(0xF5) & 0x1F;
+  radio_state = ELECHOUSE_cc1101.SpiReadStatus(0xF5) & 0x1F;
+  return radio_state;
 }
 
 void applyRadioConfig() {
@@ -84,14 +147,33 @@ void setupRadio() {
   ELECHOUSE_cc1101.setPA(current_pa);
 
   ELECHOUSE_cc1101.SetRx();
+  chip_detected = ELECHOUSE_cc1101.getCC1101();
+  getRadioState();
+}
+
+void backToReceiving() {
+  ELECHOUSE_cc1101.setSidle();
+  ELECHOUSE_cc1101.SpiStrobe(0x3A); // SFRX - Flush RX FIFO
+  ELECHOUSE_cc1101.SpiStrobe(0x3B); // SFTX - Flush TX FIFO
+  ELECHOUSE_cc1101.SetRx();
+}
+
+// The CC1101 calibrates before it transmits (about 0.8 ms). Anything sent before it is ready is lost, so the first
+// frame would go out without its start.
+void startTransmitting() {
+  ELECHOUSE_cc1101.SetTx();
+  unsigned long start = micros();
+  while (getRadioState() != 19 && micros() - start < 5000) { // 19 is TX
+    delayMicroseconds(50);
+  }
 }
 
 // Forward declaration of Core 0 Task Loop
 void commTaskLoop(void* pvParameters);
 
 void setup() {
+  Serial.setRxBufferSize(MAX_LINE);
   Serial.begin(UART_BAUD_RATE);
-  Serial.setTimeout(50);
   delay(300);
 
   pinMode(pinGDO2_RX, INPUT);
@@ -118,35 +200,9 @@ void setup() {
     0
   );
 
-  Serial.print("{\"event\":\"ready\",\"version\":\"");
-  Serial.print(FW_VERSION);
-  Serial.print("\",\"chip_detected\":");
-  Serial.print(ELECHOUSE_cc1101.getCC1101() ? "true" : "false");
-  Serial.print(",\"freq\":");
-  Serial.print(current_freq, 2);
-  Serial.print(",\"mod\":");
-  Serial.print(current_mod);
-  Serial.print(",\"bw\":");
-  Serial.print(current_bw, 1);
-  Serial.print(",\"pa\":");
-  Serial.print(current_pa);
-  Serial.print(",\"min_rssi\":");
-  Serial.print(min_rssi_threshold);
-  Serial.print(",\"min_repeats\":");
-  Serial.print(min_consecutive_repeats);
-  Serial.print(",\"rx_mode\":");
-  Serial.print(rx_mode);
-  Serial.print(",\"baud\":");
-  Serial.print(UART_BAUD_RATE);
-  Serial.print(",\"core_pipeline\":\"dual\"");
-  Serial.print(",\"radio_state\":");
-  Serial.print(getRadioState());
-  Serial.println("}");
+  sendStatus("ready");
 }
 
-// ==========================================
-// CORE 1: HARDWARE & RADIO CONTROL PLANE
-// ==========================================
 volatile int active_carrier_peak_rssi = -120;
 unsigned long last_rssi_sample_micros = 0;
 
@@ -164,19 +220,13 @@ void loop() {
   }
 
   // 1. Check for incoming decoded RF packet
-  if (mySwitch.available()) {
-    uint64_t code = mySwitch.getReceivedValue();
-    unsigned int bits = mySwitch.getReceivedBitlength();
-    unsigned int delay_us = mySwitch.getReceivedDelay();
-    unsigned int proto = mySwitch.getReceivedProtocol();
-    unsigned int* raw_timings = mySwitch.getReceivedRawdata();
-
+  static ReceivedCode rx;
+  if (mySwitch.take(rx)) {
     int rssi = (active_carrier_peak_rssi > -120) ? active_carrier_peak_rssi : ELECHOUSE_cc1101.getRssi();
     active_carrier_peak_rssi = -120; // reset for next packet
 
     // Squelch filter: drop signals below user-configured sensitivity threshold
     if (rssi < min_rssi_threshold) {
-      mySwitch.resetAvailable();
       return;
     }
 
@@ -185,60 +235,48 @@ void loop() {
     static unsigned int candidate_count = 0;
     static unsigned long last_candidate_ms = 0;
 
-    if (code == candidate_code && (millis() - last_candidate_ms) < 800) {
+    if (rx.value == candidate_code && (millis() - last_candidate_ms) < 800) {
       candidate_count++;
     } else {
-      candidate_code = code;
+      candidate_code = rx.value;
       candidate_count = 1;
     }
     last_candidate_ms = millis();
 
     if (candidate_count < (unsigned int)min_consecutive_repeats) {
-      mySwitch.resetAvailable();
       return;
     }
 
     // Trailing fragment and duplicate suppression:
     // If a long code was just received within 400ms, ignore lower-bit fragments
-    bool is_trailing_fragment = (last_rx_bits >= 32 && bits < last_rx_bits && (millis() - last_rx_time_ms) < 400);
-    bool is_duplicate = (code == last_rx_code && (millis() - last_rx_time_ms) < DUPLICATE_AVOID_MS);
+    bool is_trailing_fragment = (last_rx_bits >= 32 && rx.bits < last_rx_bits && (millis() - last_rx_time_ms) < 400);
+    bool is_duplicate = (rx.value == last_rx_code && (millis() - last_rx_time_ms) < DUPLICATE_AVOID_MS);
 
     if (!is_trailing_fragment && !is_duplicate) {
-      last_rx_code = code;
-      last_rx_bits = bits;
+      last_rx_code = rx.value;
+      last_rx_bits = rx.bits;
       last_rx_time_ms = millis();
 
-      // rx_code is emitted in modes 0 (Decoded Only), 1 (All), 2 (Learn)
-      if (rx_mode == 0 || rx_mode == 1 || rx_mode == 2) {
-        Serial.print("{\"event\":\"rx_code\",\"code\":");
-        Serial.print((unsigned long long)code);
-        Serial.print(",\"bits\":");
-        Serial.print(bits);
-        Serial.print(",\"protocol\":");
-        Serial.print(proto);
-        Serial.print(",\"pulse_length\":");
-        Serial.print(delay_us);
-        Serial.print(",\"rssi\":");
-        Serial.print(rssi);
-        Serial.print(",\"freq\":");
-        Serial.print(current_freq, 2);
-        Serial.print(",\"raw\":\"");
-        if (raw_timings != NULL && bits > 0) {
-          unsigned int numChanges = bits * 2 + 1;
-          if (numChanges > ESP_RCSWITCH_MAX_CHANGES) numChanges = ESP_RCSWITCH_MAX_CHANGES;
-          for (unsigned int i = 0; i < numChanges; i++) {
-            if (i > 0) Serial.print(",");
-            Serial.print(raw_timings[i]);
-          }
-        }
-        Serial.println("\"}");
-      }
+      String line;
+      line.reserve(1024);
+      line += "{\"event\":\"rx_code\",\"code\":";
+      line += String((unsigned long long)rx.value);
+      line += ",\"bits\":";
+      line += String(rx.bits);
+      line += ",\"protocol\":";
+      line += String(rx.protocol);
+      line += ",\"pulse_length\":";
+      line += String(rx.pulseLength);
+      if (rx.inverted) line += ",\"inv\":1";
+      line += ",\"rssi\":";
+      line += String(rssi);
+      line += ",\"freq\":";
+      line += String((float)current_freq, 2);
+      appendPulses(line, rx.timings, rx.changes);
+      sendLine(line);
     }
-
-    mySwitch.resetAvailable();
   } else if (mySwitch.rawAvailable()) {
     unsigned int raw_count = mySwitch.getRawChangeCount();
-    unsigned int* raw_data = mySwitch.getRawTimings();
     int rssi = (active_carrier_peak_rssi > -120) ? active_carrier_peak_rssi : ELECHOUSE_cc1101.getRssi();
     active_carrier_peak_rssi = -120;
 
@@ -246,18 +284,16 @@ void loop() {
     // They are only emitted in rx_mode 1 ("All (Decoded + Raw)") and rx_mode 2 ("Learn Mode")
     if ((rx_mode == 1 || rx_mode == 2) && raw_count >= 16 && rssi >= min_rssi_threshold && (millis() - last_rx_time_ms) > 200) {
       last_rx_time_ms = millis();
-      Serial.print("{\"event\":\"rx_raw\",\"count\":");
-      Serial.print(raw_count);
-      Serial.print(",\"rssi\":");
-      Serial.print(rssi);
-      Serial.print(",\"freq\":");
-      Serial.print(current_freq, 2);
-      Serial.print(",\"raw\":\"");
-      for (unsigned int i = 0; i < raw_count; i++) {
-        if (i > 0) Serial.print(",");
-        Serial.print(raw_data[i]);
-      }
-      Serial.println("\"}");
+      String line;
+      line.reserve(1024);
+      line += "{\"event\":\"rx_raw\",\"count\":";
+      line += String(raw_count);
+      line += ",\"rssi\":";
+      line += String(rssi);
+      line += ",\"freq\":";
+      line += String((float)current_freq, 2);
+      appendPulses(line, mySwitch.getRawTimings(), raw_count);
+      sendLine(line);
     }
 
     mySwitch.resetRawAvailable();
@@ -269,24 +305,21 @@ void loop() {
   }
 
   // 2. Transmit commands from Core 0
-  TxCommand tx_cmd;
+  static TxCommand tx_cmd;
   if (xQueueReceive(tx_cmd_queue, &tx_cmd, 0) == pdTRUE) {
     mySwitch.disableReceive();
 
     if (tx_cmd.cmd_type == CMD_TX_CODE) {
-      ELECHOUSE_cc1101.SetTx();
-      mySwitch.setPulseLength(tx_cmd.pulse_len);
+      startTransmitting();
+      mySwitch.setProtocol(tx_cmd.protocol, tx_cmd.pulse_len, tx_cmd.inverted);
       mySwitch.setRepeatTransmit(tx_cmd.repeats);
       mySwitch.send(tx_cmd.code, tx_cmd.bits);
-      ELECHOUSE_cc1101.setSidle();
-      ELECHOUSE_cc1101.SpiStrobe(0x3A); // Flush RX FIFO
-      ELECHOUSE_cc1101.SpiStrobe(0x3B); // Flush TX FIFO
-      ELECHOUSE_cc1101.SetRx();
+      backToReceiving();
       mySwitch.enableReceive(pinGDO2_RX);
 
-      Serial.println("{\"event\":\"tx_complete\",\"status\":\"ok\"}");
+      sendLine("{\"event\":\"tx_complete\",\"status\":\"ok\"}");
     } else if (tx_cmd.cmd_type == CMD_TX_RAW) {
-      ELECHOUSE_cc1101.SetTx();
+      startTransmitting();
 
       for (int r = 0; r < tx_cmd.repeats; r++) {
         bool state = HIGH;
@@ -302,13 +335,10 @@ void loop() {
       }
 
       digitalWrite(pinGDO0_TX, LOW);
-      ELECHOUSE_cc1101.setSidle();
-      ELECHOUSE_cc1101.SpiStrobe(0x3A); // Flush RX FIFO
-      ELECHOUSE_cc1101.SpiStrobe(0x3B); // Flush TX FIFO
-      ELECHOUSE_cc1101.SetRx();
+      backToReceiving();
       mySwitch.enableReceive(pinGDO2_RX);
 
-      Serial.println("{\"event\":\"tx_complete\",\"status\":\"ok\"}");
+      sendLine("{\"event\":\"tx_complete\",\"status\":\"ok\"}");
     } else if (tx_cmd.cmd_type == CMD_RECONFIG) {
       applyRadioConfig();
       mySwitch.enableReceive(pinGDO2_RX);
@@ -322,12 +352,10 @@ void loop() {
   // Runs every 30ms during idle periods. Recovery sequence takes < 0.1ms (8us SPI + 80us PLL lock).
   if (millis() - last_watchdog_millis > 30) {
     last_watchdog_millis = millis();
+    chip_detected = ELECHOUSE_cc1101.getCC1101();
     byte state = getRadioState();
     if (state != 13 && state != 19) { // 13 is RX, 19 is TX
-      ELECHOUSE_cc1101.setSidle();
-      ELECHOUSE_cc1101.SpiStrobe(0x3A); // SFRX - Flush RX FIFO
-      ELECHOUSE_cc1101.SpiStrobe(0x3B); // SFTX - Flush TX FIFO
-      ELECHOUSE_cc1101.SetRx();
+      backToReceiving();
     }
   }
 }
@@ -335,16 +363,70 @@ void loop() {
 // ==========================================
 // CORE 0 TASK: ASYNC SERIAL & COMMAND PARSER
 // ==========================================
-void parseJsonCommand(const String& cmd) {
-  if (cmd.indexOf("\"ping\"") >= 0) {
-    Serial.print("{\"event\":\"pong\",\"status\":\"ok\",\"version\":\"");
-    Serial.print(FW_VERSION);
-    Serial.println("\"}");
+
+// CRC-16/CCITT-FALSE, the same as Python's binascii.crc_hqx(line, 0xFFFF).
+uint16_t crc16(const char* data, size_t length) {
+  uint16_t crc = 0xFFFF;
+  while (length--) {
+    crc ^= (uint16_t)(uint8_t)*data++ << 8;
+    for (int i = 0; i < 8; i++) {
+      crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1;
+    }
+  }
+  return crc;
+}
+
+// Where the value of a key starts in a command, or NULL.
+const char* valueOf(const char* cmd, const char* key) {
+  char quoted[24];
+  snprintf(quoted, sizeof(quoted), "\"%s\":", key);
+  const char* at = strstr(cmd, quoted);
+  return at ? at + strlen(quoted) : NULL;
+}
+
+long intValue(const char* cmd, const char* key, long otherwise) {
+  const char* value = valueOf(cmd, key);
+  return value ? atol(value) : otherwise;
+}
+
+bool mentions(const char* cmd, const char* word) {
+  char quoted[24];
+  snprintf(quoted, sizeof(quoted), "\"%s\"", word);
+  return strstr(cmd, quoted) != NULL;
+}
+
+// Reads "350,1050,350". False if there is no pulse in it.
+bool readPulses(const char* text, TxCommand& tx_cmd) {
+  tx_cmd.pulse_count = 0;
+  while (tx_cmd.pulse_count < MAX_EDGES) {
+    char* end;
+    long us = labs(strtol(text, &end, 10));
+    if (end == text) break;
+    tx_cmd.pulses[tx_cmd.pulse_count++] = us > 65535 ? 65535 : us;
+    while (*end == ' ') end++;
+    if (*end != ',') break;
+    text = end + 1;
+  }
+  return tx_cmd.pulse_count > 0;
+}
+
+// Used by core 0 only. Not on its stack: it is over 1 KB.
+static TxCommand next_cmd;
+
+void enqueue(uint8_t type) {
+  next_cmd.cmd_type = type;
+  if (next_cmd.repeats <= 0) next_cmd.repeats = default_repeats;
+  if (xQueueSend(tx_cmd_queue, &next_cmd, pdMS_TO_TICKS(1500)) != pdTRUE) sendError("busy");
+}
+
+void parseJsonCommand(const char* cmd) {
+  if (mentions(cmd, "ping")) {
+    sendLine("{\"event\":\"pong\",\"status\":\"ok\",\"version\":\"" FW_VERSION "\"}");
     return;
   }
 
-  if (cmd.indexOf("\"bootloader\"") >= 0 || cmd.indexOf("\"flash\"") >= 0) {
-    Serial.println("{\"event\":\"bootloader\",\"status\":\"entering\"}");
+  if (mentions(cmd, "bootloader") || mentions(cmd, "flash")) {
+    sendLine("{\"event\":\"bootloader\",\"status\":\"entering\"}");
     Serial.flush();
     delay(100);
     #if defined(RTC_CNTL_FORCE_DOWNLOAD_BOOT) && defined(RTC_CNTL_OPTION1_REG)
@@ -357,215 +439,122 @@ void parseJsonCommand(const String& cmd) {
     return;
   }
 
-  if (cmd.indexOf("\"get_status\"") >= 0 || cmd.indexOf("\"get_config\"") >= 0 || cmd.indexOf("\"status\"") >= 0) {
-    Serial.print("{\"event\":\"status\",\"version\":\"");
-    Serial.print(FW_VERSION);
-    Serial.print("\",\"chip_detected\":");
-    Serial.print(ELECHOUSE_cc1101.getCC1101() ? "true" : "false");
-    Serial.print(",\"freq\":");
-    Serial.print(current_freq, 2);
-    Serial.print(",\"mod\":");
-    Serial.print(current_mod);
-    Serial.print(",\"bw\":");
-    Serial.print(current_bw, 1);
-    Serial.print(",\"pa\":");
-    Serial.print(current_pa);
-    Serial.print(",\"min_rssi\":");
-    Serial.print(min_rssi_threshold);
-    Serial.print(",\"min_repeats\":");
-    Serial.print(min_consecutive_repeats);
-    Serial.print(",\"rx_mode\":");
-    Serial.print(rx_mode);
-    Serial.print(",\"baud\":");
-    Serial.print(UART_BAUD_RATE);
-    Serial.print(",\"core_pipeline\":\"dual\"");
-    Serial.print(",\"radio_state\":");
-    Serial.print(getRadioState());
-    Serial.println("}");
+  if (mentions(cmd, "get_status") || mentions(cmd, "get_config") || mentions(cmd, "status")) {
+    sendStatus("status");
     return;
   }
 
-  if (cmd.indexOf("\"reset\"") >= 0) {
-    TxCommand tx_cmd;
-    tx_cmd.cmd_type = CMD_RESET;
-    xQueueSend(tx_cmd_queue, &tx_cmd, pdMS_TO_TICKS(1500));
+  if (mentions(cmd, "reset")) {
+    enqueue(CMD_RESET);
     return;
   }
 
-  if (cmd.indexOf("\"set_config\"") >= 0 || cmd.indexOf("\"reconfig\"") >= 0) {
-    int freqIdx = cmd.indexOf("\"freq\":");
-    if (freqIdx >= 0) {
-      float f = cmd.substring(freqIdx + 7).toFloat();
-      if (f >= 300.0 && f <= 928.0) {
-        current_freq = f;
-      }
+  if (mentions(cmd, "set_config") || mentions(cmd, "reconfig")) {
+    const char* value = valueOf(cmd, "freq");
+    if (value) {
+      float freq = atof(value);
+      if (freq >= 300.0 && freq <= 928.0) current_freq = freq;
     }
-
-    int modIdx = cmd.indexOf("\"mod\":");
-    if (modIdx >= 0) {
-      int m = cmd.substring(modIdx + 6).toInt();
-      if (m == 0 || m == 2) {
-        current_mod = m;
-      }
+    value = valueOf(cmd, "bw");
+    if (value) {
+      float bw = atof(value);
+      if (bw >= 58.0 && bw <= 812.0) current_bw = bw;
     }
+    long mod = intValue(cmd, "mod", -1);
+    if (mod == 0 || mod == 2) current_mod = mod;
+    long pa = intValue(cmd, "pa", 99);
+    if (pa >= -30 && pa <= 10) current_pa = pa;
+    min_rssi_threshold = intValue(cmd, "min_rssi", min_rssi_threshold);
+    long min_repeats = intValue(cmd, "min_repeats", min_consecutive_repeats);
+    min_consecutive_repeats = min_repeats < 1 ? 1 : min_repeats;
+    long mode = intValue(cmd, "rx_mode", -1);
+    if (mode >= 0 && mode <= 2) rx_mode = mode;
 
-    int bwIdx = cmd.indexOf("\"bw\":");
-    if (bwIdx >= 0) {
-      float bw = cmd.substring(bwIdx + 5).toFloat();
-      if (bw >= 58.0 && bw <= 812.0) {
-        current_bw = bw;
-      }
-    }
-
-    int paIdx = cmd.indexOf("\"pa\":");
-    if (paIdx >= 0) {
-      int pa = cmd.substring(paIdx + 5).toInt();
-      if (pa >= -30 && pa <= 10) {
-        current_pa = pa;
-      }
-    }
-
-    int rssiIdx = cmd.indexOf("\"min_rssi\":");
-    if (rssiIdx >= 0) {
-      min_rssi_threshold = cmd.substring(rssiIdx + 11).toInt();
-    }
-
-    int repIdx = cmd.indexOf("\"min_repeats\":");
-    if (repIdx >= 0) {
-      min_consecutive_repeats = cmd.substring(repIdx + 14).toInt();
-      if (min_consecutive_repeats < 1) min_consecutive_repeats = 1;
-    }
-
-    int rxmIdx = cmd.indexOf("\"rx_mode\":");
-    if (rxmIdx >= 0) {
-      int rxm = cmd.substring(rxmIdx + 10).toInt();
-      if (rxm >= 0 && rxm <= 2) {
-        rx_mode = rxm;
-      }
-    }
-
-    TxCommand tx_cmd;
-    tx_cmd.cmd_type = CMD_RECONFIG;
-    xQueueSend(tx_cmd_queue, &tx_cmd, pdMS_TO_TICKS(1500));
-
-    Serial.print("{\"event\":\"config_updated\",\"status\":\"ok\",\"version\":\"");
-    Serial.print(FW_VERSION);
-    Serial.print("\",\"freq\":");
-    Serial.print(current_freq, 2);
-    Serial.print(",\"mod\":");
-    Serial.print(current_mod);
-    Serial.print(",\"bw\":");
-    Serial.print(current_bw, 1);
-    Serial.print(",\"pa\":");
-    Serial.print(current_pa);
-    Serial.print(",\"min_rssi\":");
-    Serial.print(min_rssi_threshold);
-    Serial.print(",\"min_repeats\":");
-    Serial.print(min_consecutive_repeats);
-    Serial.print(",\"rx_mode\":");
-    Serial.print(rx_mode);
-    Serial.print(",\"radio_state\":");
-    Serial.print(getRadioState());
-    Serial.println("}");
+    enqueue(CMD_RECONFIG);
+    sendStatus("config_updated");
     return;
   }
 
-  if (cmd.indexOf("\"tx_code\"") >= 0) {
-    TxCommand tx_cmd;
-    tx_cmd.cmd_type = CMD_TX_CODE;
-    tx_cmd.code = 0;
-    tx_cmd.bits = 24;
-    tx_cmd.protocol = 1;
-    tx_cmd.pulse_len = 350;
-    tx_cmd.repeats = default_repeats;
-
-    int idx = cmd.indexOf("\"code\":");
-    if (idx >= 0) tx_cmd.code = strtoull(cmd.substring(idx + 7).c_str(), NULL, 10);
-    idx = cmd.indexOf("\"bits\":");
-    if (idx >= 0) tx_cmd.bits = cmd.substring(idx + 7).toInt();
-    idx = cmd.indexOf("\"protocol\":");
-    if (idx >= 0) tx_cmd.protocol = cmd.substring(idx + 11).toInt();
-    idx = cmd.indexOf("\"pulse_length\":");
-    if (idx >= 0) tx_cmd.pulse_len = cmd.substring(idx + 15).toInt();
-    idx = cmd.indexOf("\"repeats\":");
-    if (idx >= 0) tx_cmd.repeats = cmd.substring(idx + 10).toInt();
-
-    if (tx_cmd.repeats <= 0) tx_cmd.repeats = default_repeats;
-
-    xQueueSend(tx_cmd_queue, &tx_cmd, pdMS_TO_TICKS(1500));
-    return;
-  }
-
-  if (cmd.indexOf("\"tx_raw\"") >= 0) {
-    TxCommand tx_cmd;
-    tx_cmd.cmd_type = CMD_TX_RAW;
-    tx_cmd.repeats = default_repeats;
-    tx_cmd.gap = 8250;
-    tx_cmd.pulse_count = 0;
-
-    int idx = cmd.indexOf("\"repeats\":");
-    if (idx >= 0) tx_cmd.repeats = cmd.substring(idx + 10).toInt();
-    idx = cmd.indexOf("\"gap\":");
-    if (idx >= 0) tx_cmd.gap = cmd.substring(idx + 6).toInt();
-
-    int pStart = cmd.indexOf("\"pulses\":[");
-    if (pStart >= 0) {
-      pStart += 10;
-      int pEnd = cmd.indexOf(']', pStart);
-      if (pEnd > pStart) {
-        String pStr = cmd.substring(pStart, pEnd);
-        int s = 0;
-        int e = pStr.indexOf(',');
-        while (e != -1 && tx_cmd.pulse_count < MAX_EDGES) {
-          tx_cmd.pulses[tx_cmd.pulse_count++] = pStr.substring(s, e).toInt();
-          s = e + 1;
-          e = pStr.indexOf(',', s);
-        }
-        if (s < pStr.length() && tx_cmd.pulse_count < MAX_EDGES) {
-          tx_cmd.pulses[tx_cmd.pulse_count++] = pStr.substring(s).toInt();
-        }
-        if (tx_cmd.pulse_count > 0) {
-          xQueueSend(tx_cmd_queue, &tx_cmd, pdMS_TO_TICKS(1500));
-          return;
-        }
-      }
+  if (mentions(cmd, "tx_code")) {
+    const char* code = valueOf(cmd, "code");
+    long bits = intValue(cmd, "bits", 24);
+    long pulse_len = intValue(cmd, "pulse_length", 350);
+    if (code && bits >= 1 && bits <= 64 && pulse_len >= 1 && pulse_len <= 65535) {
+      next_cmd.code = strtoull(code, NULL, 10);
+      next_cmd.bits = bits;
+      next_cmd.protocol = intValue(cmd, "protocol", 1);
+      next_cmd.pulse_len = pulse_len;
+      next_cmd.inverted = intValue(cmd, "inv", 0) != 0;
+      next_cmd.repeats = intValue(cmd, "repeats", default_repeats);
+      enqueue(CMD_TX_CODE);
+      return;
     }
   }
 
-  Serial.println("{\"event\":\"error\",\"message\":\"unknown_command\"}");
+  if (mentions(cmd, "tx_raw")) {
+    const char* pulses = valueOf(cmd, "pulses");
+    if (pulses) pulses = strchr(pulses, '[');
+    if (pulses && readPulses(pulses + 1, next_cmd)) {
+      next_cmd.gap = intValue(cmd, "gap", 8250);
+      next_cmd.repeats = intValue(cmd, "repeats", default_repeats);
+      enqueue(CMD_TX_RAW);
+      return;
+    }
+  }
+
+  sendError("unknown_command");
+}
+
+// Home Assistant ends a command with its checksum: {json}*CRC. If a character got lost or changed on the way, the
+// checksum is wrong and nothing is done: a damaged code would be another button's. Without a checksum (typed by
+// hand, or an older integration) the command must at least be complete.
+void handleLine(char* line, size_t length) {
+  while (length > 0 && isspace((uint8_t)line[length - 1])) line[--length] = 0;
+  if (length == 0) return;
+
+  if (line[0] == '{') {
+    char* end = strrchr(line, '}');
+    if (!end || (end[1] != 0 && end[1] != '*')) {
+      sendError("incomplete_command");
+      return;
+    }
+    if (end[1] == '*') {
+      size_t json_length = end + 1 - line;
+      if (strlen(end + 2) != 4 || strtoul(end + 2, NULL, 16) != crc16(line, json_length)) {
+        sendError("bad_checksum");
+        return;
+      }
+      end[1] = 0;
+    }
+    parseJsonCommand(line);
+  } else if (strncmp(line, "TX:", 3) == 0 && readPulses(line + 3, next_cmd)) {
+    next_cmd.gap = 8250;
+    next_cmd.repeats = default_repeats;
+    enqueue(CMD_TX_RAW);
+  } else {
+    sendError("incomplete_command"); // the start of the line got lost
+  }
 }
 
 void commTaskLoop(void* pvParameters) {
-  while (true) {
-    while (Serial.available()) {
-      String cmd = Serial.readStringUntil('\n');
-      cmd.trim();
-      if (cmd.length() > 0) {
-        if (cmd.startsWith("{")) {
-          parseJsonCommand(cmd);
-        } else if (cmd.startsWith("TX:")) {
-          String data = cmd.substring(3);
-          TxCommand tx_cmd;
-          tx_cmd.cmd_type = CMD_TX_RAW;
-          tx_cmd.repeats = default_repeats;
-          tx_cmd.gap = 8250;
-          tx_cmd.pulse_count = 0;
+  static char line[MAX_LINE];
+  size_t length = 0;
+  bool too_long = false;
 
-          int start = 0;
-          int end = data.indexOf(',');
-          while (end != -1 && tx_cmd.pulse_count < MAX_EDGES) {
-            tx_cmd.pulses[tx_cmd.pulse_count++] = data.substring(start, end).toInt();
-            start = end + 1;
-            end = data.indexOf(',', start);
-          }
-          if (start < data.length() && tx_cmd.pulse_count < MAX_EDGES) {
-            tx_cmd.pulses[tx_cmd.pulse_count++] = data.substring(start).toInt();
-          }
-          if (tx_cmd.pulse_count > 0) {
-            xQueueSend(tx_cmd_queue, &tx_cmd, pdMS_TO_TICKS(1500));
-          }
-        }
+  while (true) {
+    // A line is only used once its end has arrived, however long that takes.
+    while (Serial.available()) {
+      char c = Serial.read();
+      if (c != '\n') {
+        if (length < MAX_LINE - 1) line[length++] = c;
+        else too_long = true;
+        continue;
       }
+      line[length] = 0;
+      if (too_long) sendError("incomplete_command");
+      else handleLine(line, length);
+      length = 0;
+      too_long = false;
     }
 
     vTaskDelay(pdMS_TO_TICKS(1));
