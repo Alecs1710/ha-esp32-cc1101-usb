@@ -1,6 +1,7 @@
 """State estimation without Home Assistant or a radio."""
 
 import importlib.util
+import json
 import pathlib
 import unittest
 
@@ -18,6 +19,43 @@ COVER = {"name": "Blind", "type": "cover", "open": "raise", "close": "lower", "s
 
 
 class TestVirtual(unittest.TestCase):
+    def test_service_translations(self):
+        def read(name):
+            return json.loads((SOURCE.parent / name).read_text(encoding="utf-8"))
+
+        source = read("strings.json")
+        english, spanish = read("translations/en.json"), read("translations/es.json")
+        for group in ("services", "selector", "exceptions"):
+            self.assertEqual(source[group], english[group])
+            self.assertEqual(source[group].keys(), spanish[group].keys())
+        for action in ("save_virtual_device", "sync_virtual_device", "delete_virtual_device"):
+            en, es = (lang["services"][action] for lang in (english, spanish))
+            self.assertEqual(en["fields"].keys(), es["fields"].keys())
+            for item in (en, es, *en["fields"].values(), *es["fields"].values()):
+                self.assertTrue(item["name"] and item["description"])
+
+    def test_service_direct(self):
+        data = {"name": "Fan", "type": "fan", "levels": ["button.b", "button.a"], "off": "button.stop"}
+        keys = {"button.a": "High", "button.b": "Low", "button.stop": "Off"}
+        config = v.service_config(data, keys.__getitem__, "Room")
+        self.assertEqual(config, {"name": "Fan", "type": "fan", "device": "Room", "delay_ms": 600,
+                                  "level": {"mode": "direct", "buttons": ["Low", "High"]}, "power": {"off": "Off"}})
+        with self.assertRaises(ValueError):
+            v.service_config({**data, "steps": 3}, keys.__getitem__)
+        with self.assertRaises(KeyError):
+            v.service_config({**data, "toggle": "button.unknown"}, keys.__getitem__)
+
+    def test_service_steps_and_cover(self):
+        fields = {"name": "Speed", "type": "number", "min": -1, "max": 8, "unit": "rpm", "steps": 4,
+                  "up": "next", "wrap": True, "delay": 0}
+        config = v.service_config(fields, str.upper)
+        self.assertEqual(config["level"], {"mode": "steps", "up": "NEXT", "steps": 4, "wrap": True})
+        self.assertEqual(config["delay_ms"], 0)
+        self.assertTrue(v.valid(config, ["NEXT"], []))
+        cover = v.service_config({"name": "Blind", "type": "cover", "open": "raise", "close": "lower", "stop": "halt",
+                                  "travel_time": 20}, str)
+        self.assertEqual(cover, {**COVER, "delay_ms": 600})
+
     def test_power(self):
         state = v.pressed(SWITCH, {}, "flip")
         self.assertTrue(state["on"])

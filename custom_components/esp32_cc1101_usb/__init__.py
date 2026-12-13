@@ -17,14 +17,14 @@ import voluptuous as vol
 from homeassistant.components import frontend, panel_custom, persistent_notification
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 
-from . import api
+from . import api, virtual_services
 from .client import Esp32Cc1101Client
 from .const import (
     CONF_BANDWIDTH,
@@ -221,6 +221,11 @@ def _register_services(hass: HomeAssistant) -> None:
             persistent_notification.async_create(hass, say(hass, "flash_failed", error=e), *note)
             raise error(hass, "flash_failed", error=e) from e
         persistent_notification.async_create(hass, say(hass, "flash_done"), *note)
+
+    hass.services.async_register(DOMAIN, "save_virtual_device", virtual_services.save, virtual_services.SAVE,
+                                 supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, "delete_virtual_device", virtual_services.delete, virtual_services.DELETE)
+    hass.services.async_register(DOMAIN, "sync_virtual_device", virtual_services.sync, virtual_services.SYNC)
 
     entry_id = {vol.Optional("config_entry_id"): cv.string}
     repeats = {vol.Optional("repeats"): vol.All(vol.Coerce(int), vol.Range(min=1))}

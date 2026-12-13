@@ -47,5 +47,147 @@
         }
       }
     }
+  },
+  "services": {
+    "save_virtual_device": {
+      "name": "Save virtual device",
+      "description": "Create a virtual device or replace the configuration of an existing one. Choose buttons from one transceiver.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "Name of the virtual device."
+        },
+        "type": {
+          "name": "Type",
+          "description": "Home Assistant entity type to create."
+        },
+        "virtual_device": {
+          "name": "Virtual device",
+          "description": "Select an entity to edit. Leave empty to create one."
+        },
+        "remote": {
+          "name": "Remote",
+          "description": "Attach the entity to this learned remote instead of its own device."
+        },
+        "on": {
+          "name": "On",
+          "description": "Saved button that turns the device on."
+        },
+        "off": {
+          "name": "Off",
+          "description": "Saved button that turns the device off."
+        },
+        "toggle": {
+          "name": "Toggle",
+          "description": "Saved button that switches between on and off."
+        },
+        "levels": {
+          "name": "Level buttons",
+          "description": "Select one button per level, from lowest to highest. Leave empty for relative steps."
+        },
+        "up": {
+          "name": "Up",
+          "description": "Button that raises the level or cycles to the next one."
+        },
+        "down": {
+          "name": "Down",
+          "description": "Button that lowers the level. Optional when cycling."
+        },
+        "steps": {
+          "name": "Number of levels",
+          "description": "Total levels for relative control, including the lowest and highest."
+        },
+        "wrap": {
+          "name": "Cycle levels",
+          "description": "Use Up to go from the highest level back to the lowest."
+        },
+        "min": {
+          "name": "Minimum",
+          "description": "Number value at the lowest level."
+        },
+        "max": {
+          "name": "Maximum",
+          "description": "Number value at the highest level."
+        },
+        "unit": {
+          "name": "Unit",
+          "description": "Optional unit of measurement for a number."
+        },
+        "open": {
+          "name": "Open",
+          "description": "Button that opens the cover."
+        },
+        "close": {
+          "name": "Close",
+          "description": "Button that closes the cover."
+        },
+        "stop": {
+          "name": "Stop",
+          "description": "Button that stops the cover. Required for position control."
+        },
+        "travel_time": {
+          "name": "Travel time",
+          "description": "Seconds for a full opening or closing movement."
+        },
+        "delay": {
+          "name": "Delay",
+          "description": "Milliseconds between consecutive button presses."
+        }
+      }
+    },
+    "delete_virtual_device": {
+      "name": "Delete virtual device",
+      "description": "Remove a virtual device and its entity. The saved buttons are kept.",
+      "fields": {
+        "entity_id": {
+          "name": "Virtual device",
+          "description": "Virtual entity to delete."
+        }
+      }
+    },
+    "sync_virtual_device": {
+      "name": "Sync virtual device",
+      "description": "Correct the estimated state without sending a radio signal. Provide at least one state field.",
+      "fields": {
+        "entity_id": {
+          "name": "Virtual device",
+          "description": "Virtual entity to synchronize."
+        },
+        "on": {
+          "name": "Power",
+          "description": "Whether the switch, light or fan is on."
+        },
+        "level": {
+          "name": "Level",
+          "description": "Current level, starting at 1 for the lowest. Use the level index even for a number."
+        },
+        "position": {
+          "name": "Position",
+          "description": "Cover position from 0 (closed) to 100 (open)."
+        }
+      }
+    }
+  },
+  "selector": {
+    "virtual_type": {
+      "options": {
+        "switch": "Switch",
+        "light": "Light",
+        "fan": "Fan",
+        "cover": "Cover",
+        "number": "Number"
+      }
+    }
+  },
+  "exceptions": {
+    "unknown_rf_reference": {
+      "message": "Unknown RF entity or remote “{reference}”. Choose a saved button, learned remote or virtual entity from this integration."
+    },
+    "mixed_transceivers": {
+      "message": "The virtual device, remote and all buttons must belong to the same transceiver."
+    },
+    "virtual_registration": {
+      "message": "The virtual device was saved, but Home Assistant has not registered its entity yet."
+    }
   }
 }

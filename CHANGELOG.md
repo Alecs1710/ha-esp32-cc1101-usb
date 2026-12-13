@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Browser Back and Forward now visit each RF panel tab in order.
+- Virtual devices use Home Assistant's own button pickers, switches, sliders and editor fields. The panel also uses Home Assistant's floating action button when available.
+- Automations and scripts can now create, edit, sync and delete virtual devices with `save_virtual_device`, `sync_virtual_device` and `delete_virtual_device`.
+
 ## 4.1.0
 
 Checked in the oldest (2025.2) and newest (2026.12) Home Assistant, with a simulated ESP32 and in a real browser.

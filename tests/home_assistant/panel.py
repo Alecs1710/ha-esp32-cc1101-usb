@@ -152,16 +152,27 @@ class Walk:
         name, ident = f"Desk lamp {self.n}", f"desk_lamp_{self.n}"
         await self.tab(1)
         await page.wait_for_url("**/rf-remotes/virtual")
+        await self.tab(2)
+        await page.wait_for_url("**/rf-remotes/signals")
+        for move, tab in ((page.go_back, "virtual"), (page.go_back, "remotes"),
+                          (page.go_forward, "virtual"), (page.go_forward, "signals")):
+            await move()
+            await page.wait_for_url(f"**/rf-remotes/{tab}")
+            check(f"{move.__name__} visits {tab}", page.url.endswith(f"/{tab}"), page.url)
+        await page.go_back()
+        await page.wait_for_url("**/rf-remotes/virtual")
         await page.locator(".fab").click()
         await page.wait_for_url("**/virtual/new")
         editor = page.locator(".virtual-form")
-        field = editor.locator("input[type=text]")
+        field = editor.locator("ha-selector-text input")
         await field.fill(name)
-        await editor.locator("select").first.select_option("switch")
-        # The three button pickers are Toggle, On and Off in both languages.
-        pickers = editor.locator('select:has(option[value="Desk - On"])')
-        await pickers.nth(1).select_option("Desk - On")
-        await pickers.nth(2).select_option("Desk - Off")
+        # Switch is the default type. The second form has Toggle, On and Off in both languages.
+        power = editor.locator("ha-form").nth(1)
+        pickers = power.locator("ha-selector-select")
+        for index, command in ((1, "On"), (2, "Off")):
+            await pickers.nth(index).click()
+            await page.get_by_text(f"Desk › {command}", exact=True).filter(visible=True).last.click()
+        await self.filled("virtual switch", power, [None, "Desk › On", "Desk › Off"])
         await self.shot("virtual-editor")
         await page.locator(".fab").click()
         await self.until("the switch is saved with both buttons", lambda: ident in self.hub.virtual
@@ -171,6 +182,13 @@ class Walk:
         await item.scroll_into_view_if_needed()
         await self.in_view("the new switch is listed", item)
         await self.shot("virtual-list")
+        card = page.locator("ha-card", has=item)
+        switch = card.locator("ha-selector-boolean ha-switch")
+        for on, code in ((True, 0xA5170F3A3), (False, 0xA5170B6EE)):
+            self.esp.sent.clear()
+            await switch.click()
+            await self.until(f"quick control sends the {'On' if on else 'Off'} button", lambda: self.hub.virtual[ident].state.get("on") is on
+                             and [cmd.get("code") for cmd in self.esp.sent] == [code])
         await item.click()
         await page.wait_for_url(f"**/virtual/device/{ident}")
         check("the saved switch opens", await field.input_value() == name)
@@ -179,8 +197,8 @@ class Walk:
         check("Back returns to the virtual device list", page.url.endswith("/virtual") and not await editor.is_visible(), page.url)
         await page.go_forward()
         await field.wait_for()
-        check("Forward reopens the saved switch", page.url.endswith(f"/virtual/device/{ident}") and await field.input_value() == name
-              and await pickers.nth(1).input_value() == "Desk - On" and await pickers.nth(2).input_value() == "Desk - Off", page.url)
+        check("Forward reopens the saved switch", page.url.endswith(f"/virtual/device/{ident}") and await field.input_value() == name, page.url)
+        await self.filled("the saved buttons", power, [None, "Desk › On", "Desk › Off"])
         await page.go_back()
         await item.wait_for()
 

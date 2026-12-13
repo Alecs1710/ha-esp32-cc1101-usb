@@ -34,6 +34,7 @@ const ES = {
   "Open": "Abrir", "Stop": "Parar", "It's actually…": "El estado real es…", "Sync": "Sincronizar",
   "Type": "Tipo", "Attach to remote": "Asociar al mando", "Full travel (seconds)": "Recorrido completo (segundos)",
   "Minimum": "Mínimo", "Maximum": "Máximo", "Unit": "Unidad", "Level control": "Control de nivel",
+  "Position": "Posición", "Level": "Nivel",
   "One button per level": "Un botón por nivel", "Relative steps": "Pasos relativos",
   "Order buttons from lowest to highest.": "Ordena los botones de menor a mayor.", "Map speed zero to Off.": "Asigna la velocidad cero a Apagar.",
   "Level {i}": "Nivel {i}", "Move up": "Subir", "Move down": "Bajar", "Remove level": "Quitar nivel", "Add level": "Añadir nivel",
@@ -149,11 +150,9 @@ const fmtTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit",
 
 const STYLE = `
 .virtual-form{display:grid;gap:14px}
-.virtual-form select,.virtual-form input:not([type=checkbox]),.virtual-controls select{display:block;width:100%;box-sizing:border-box;margin-top:4px;padding:10px;font:inherit;color:inherit;background:var(--c-surface);border:1px solid var(--c-outline);border-radius:8px}
-.level-row,.virtual-controls,.slider{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.level-row label,.slider,.slider input{flex:1;min-width:110px}
+.level-row,.virtual-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.level-row ha-form,.virtual-controls ha-form{flex:1;min-width:120px}
 .virtual-controls{padding:8px 16px 16px}
-.slider input{accent-color:var(--primary-color)}
 :host{display:block;height:100vh;height:100dvh;--c-surface:var(--ha-card-background,var(--card-background-color,#fff));--c-outline:var(--outline-color,var(--divider-color));--c-tint:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
 hass-tabs-subpage{height:100%}
 .toolbar-icons{display:flex;align-items:center}
@@ -183,8 +182,8 @@ ha-alert{display:block;margin-bottom:16px}
 .chip.bad{background:color-mix(in srgb,var(--error-color,#db4437) 15%,transparent);color:color-mix(in srgb,var(--error-color,#db4437) 55%,var(--primary-text-color))}
 .chip.code{font-family:var(--ha-font-family-code,monospace);font-weight:400}
 .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-.fab{display:inline-flex;align-items:center;gap:12px;height:56px;padding:0 20px 0 16px;border:none;border-radius:16px;background:var(--primary-color);color:var(--text-primary-color,#fff);font:inherit;font-size:14px;font-weight:500;letter-spacing:.1px;cursor:pointer;box-shadow:0 3px 5px -1px rgba(0,0,0,.2),0 6px 10px rgba(0,0,0,.14)}
-.fab:hover{filter:brightness(1.08)}
+button.fab{display:inline-flex;align-items:center;gap:12px;height:56px;padding:0 20px 0 16px;border:none;border-radius:16px;background:var(--primary-color);color:var(--text-primary-color,#fff);font:inherit;font-size:14px;font-weight:500;letter-spacing:.1px;cursor:pointer;box-shadow:0 3px 5px -1px rgba(0,0,0,.2),0 6px 10px rgba(0,0,0,.14)}
+button.fab:hover{filter:brightness(1.08)}
 .kv{border-top:1px solid var(--divider-color)}
 .kv .row{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 16px;min-height:24px;border-bottom:1px solid var(--divider-color)}
 .kv .row:last-child{border-bottom:none}
@@ -272,6 +271,18 @@ class RfRemotesPanel extends HTMLElement {
 
   // ---------------------------------------------------------------- connection
   async _start() {
+    // HA's tab links replace the current entry. Intercept ordinary clicks before the tab bar does.
+    this.shadowRoot.addEventListener("click", (e) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const prefix = this._route?.prefix || "/rf-remotes";
+      const link = e.composedPath().find((n) => n?.tagName === "A" && n.getAttribute("href"));
+      const href = link?.getAttribute("href") || "";
+      const tab = href.startsWith(prefix + "/") ? href.slice(prefix.length + 1) : null;
+      if (!tab || !TABS.some(([name]) => name === tab)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (this._route?.path !== "/" + tab) this._navigate(tab);
+    }, true);
     this.shadowRoot.append(el("style", { text: STYLE }));
     this._root = el("div", { style: "height:100%" });
     this.shadowRoot.append(this._root);
@@ -335,7 +346,7 @@ class RfRemotesPanel extends HTMLElement {
     else if (what === "virtual") {
       this._data.virtual = data;
       if (this._tab === "virtual" && this._editing?.id && !data.some((v) => v.id === this._editing.id)) this._showRoute();
-      else if (this._tab === "virtual" && !this._editing && !this._body?.querySelector?.("input[type=range]:active")) this._render();
+      else if (this._tab === "virtual" && !this._editing && !this._body?.querySelector?.(".virtual-controls ha-form:active")) this._render();
     }
     else if (what === "status") { this._data.status = data; this._drawStatus(); this._drawBanners(); }
     else if (what === "learning") { this._data.learning = data; if (this._learn?.listening) this._drawLearn(); }
@@ -383,7 +394,12 @@ class RfRemotesPanel extends HTMLElement {
     const fab = !this._data ? null : ed ? [t("Save"), MDI.save, () => virtual ? this._saveVirtual() : this._saveButton()]
       : virtual ? [t("Add virtual device"), MDI.plus, () => this._editVirtual()]
       : this._tab === "remotes" ? [t("Learn button"), MDI.plus, () => this._learnDialog({})] : null;
-    if (fab) page.append(el("button", { slot: "fab", class: "fab", onclick: fab[2] }, el("ha-svg-icon", { ".path": fab[1] }), fab[0]));
+    if (fab) {
+      const [label, path, onclick] = fab, attrs = { slot: "fab", class: "fab", onclick };
+      page.append(customElements.get("ha-fab")
+        ? el("ha-fab", { ...attrs, extended: true, ".label": label }, el("ha-svg-icon", { slot: "icon", ".path": path }))
+        : el("button", attrs, el("ha-svg-icon", { ".path": path }), label));
+    }
 
     this._statusBox = this._signalsBox = this._items = null; // set by the page that has them
     this._banners = el("div");
@@ -585,31 +601,38 @@ class RfRemotesPanel extends HTMLElement {
     return value.toLocaleString(undefined, { maximumFractionDigits: 6 }) + " " + (c.unit || "");
   }
   _virtualControls(v, sync) {
-    const { config: c, state: s } = v, power = c.power || {}, controls = [];
+    const { config: c, state: s } = v, power = c.power || {}, controls = [], draft = {};
     const submit = (state) => this._do(() => this.ws(sync ? "virtual/set_state" : "virtual/send", { virtual_id: v.id, state }));
     const action = (label, state) => el("ha-button", { size: "s", onclick: () => submit(state) }, label);
-    const draft = {};
+    const control = (name, label, selector, initial, convert = (x) => x) => {
+      draft[name] = convert(initial);
+      controls.push(this._form([{ name, label, selector, required: true }], { [name]: initial }, async (values) => {
+        if (values[name] == null) return;
+        draft[name] = convert(values[name]);
+        if (!sync && !await submit({ [name]: draft[name] })) this._render();
+      }));
+    };
     if (c.type === "cover") {
       if (!sync) controls.push(action(t("Open"), { position: 100 }), action(t("Close"), { position: 0 }), c.stop && action(t("Stop"), { stop: true }));
-    } else if (c.type !== "number") {
-      if (sync) {
-        draft.on = !!s.on;
-        controls.push(this._choice(t("Power"), [[true, t("On")], [false, t("Off")]], draft.on, (x) => { draft.on = x === "true"; }));
-      } else {
-        if (power.on || power.toggle || c.level) controls.push(action(t("On"), { on: true }));
-        if (power.off || power.toggle) controls.push(action(t("Off"), { on: false }));
+      if (sync || (c.travel_s && c.stop)) {
+        const step = c.travel_s && c.stop ? 1 : 100;
+        control("position", t("Position"), { number: { mode: "slider", min: 0, max: 100, step, unit_of_measurement: "%" } }, Math.round(s.position ?? 0));
       }
+    } else if (c.type !== "number") {
+      if (sync || power.toggle || (power.off && (power.on || c.level))) {
+        control("on", t("Power"), { boolean: {} }, !!s.on);
+      } else if (power.off) controls.push(action(t("Off"), { on: false }));
+      else controls.push(action(t("On"), { on: true }));
     }
-    const cover = c.type === "cover", timed = c.travel_s && c.stop;
-    if (c.level || (cover && (sync || timed))) {
-      const field = cover ? "position" : "level", n = cover ? 100 : c.level.steps ?? c.level.buttons.length;
-      const label = (x) => cover ? x + "%" : this._levelLabel(c, x, n);
-      draft[field] = Math.round(s[field] ?? (cover ? 0 : 1));
-      const output = el("output", { text: label(draft[field]) });
-      controls.push(el("label", { class: "slider" }, output, el("input", { type: "range", min: cover ? 0 : 1, max: n,
-        step: cover && !timed ? 100 : 1, ".value": draft[field],
-        oninput: (e) => { draft[field] = Number(e.target.value); output.textContent = label(draft[field]); },
-        onchange: (e) => { draft[field] = Number(e.target.value); if (!sync) return submit({ [field]: draft[field] }); } })));
+    if (c.level) {
+      const n = c.level.steps ?? c.level.buttons.length, level = s.level ?? 1;
+      if (c.type === "number") {
+        const step = (c.max - c.min) / (n - 1);
+        control("level", t("Level"), { number: { mode: "slider", min: c.min, max: c.max, step, unit_of_measurement: c.unit } },
+          c.min + (level - 1) * step, (value) => 1 + Math.round((value - c.min) / step));
+      } else if (n > 1) {
+        control("level", t("Level"), { number: { mode: "slider", min: 1, max: n, step: 1 } }, level);
+      } else draft.level = 1;
     }
     if (sync) controls.push(this._cancel(), el("ha-button", { onclick: async () => { if (await submit(draft)) this._closeModal(); } }, t("Sync")));
     else controls.push(el("ha-button", { appearance: "plain", onclick: () =>
@@ -632,65 +655,80 @@ class RfRemotesPanel extends HTMLElement {
       if (await this._do(() => this.ws("virtual/delete", { virtual_id: id }), t("Deleted.")) && this._editing?.id === id) this._navigate("virtual", true);
     });
   }
-  _choice(label, options, value, change) {
-    const select = el("select", { onchange: (e) => change(e.target.value) },
-      options.map(([key, text]) => Array.isArray(text)
-        ? el("optgroup", { label: key }, text.map((b) => el("option", { value: b.key, text: b.name })))
-        : el("option", { value: String(key), text })));
-    select.value = String(value ?? "");
-    return el("label", {}, label, select);
-  }
   _virtualEditor() {
     const c = this._editing.draft, devices = this._data.devices;
-    const update = (obj, key, value) => { if (value === "" && !Array.isArray(obj)) delete obj[key]; else obj[key] = value; };
-    const field = (label, obj, key, type = "number") => el("label", {}, label, el("input", {
-      type, step: "any", ".value": obj[key] ?? "", oninput: (e) => update(obj, key, type === "number" && e.target.value ? Number(e.target.value) : e.target.value) }));
-    const empty = ["", "—"];
-    const options = [empty, ...devices.filter((d) => d.buttons.length).map((d) => [d.name, d.buttons])];
-    const pick = (label, obj, key) => this._choice(label, options, obj[key], (x) => update(obj, key, x));
-    const fields = [field(t("Name"), c, "name", "text"),
-      this._choice(t("Type"), Object.entries(this._virtualTypes()), c.type, (type) => {
-        this._editing.draft = { name: c.name, type, delay_ms: c.delay_ms, ...(c.device ? { device: c.device } : {}) };
-        this._render();
-      }),
-      this._choice(t("Attach to remote"), [empty, ...devices.map((d) => [d.name, d.name])], c.device, (x) => update(c, "device", x))];
-    if (c.type === "cover") {
-      fields.push(pick(t("Open"), c, "open"), pick(t("Close"), c, "close"), pick(t("Stop"), c, "stop"), field(t("Full travel (seconds)"), c, "travel_s"));
-    } else if (c.type === "number") {
+    const buttons = devices.flatMap((d) => d.buttons.map((b) => ({ value: b.key, label: d.name + " › " + b.name })));
+    const select = (name, label, options = buttons, required = false) =>
+      ({ name, label, required, selector: { select: { mode: "dropdown", options } } });
+    const box = (name, label, limits = {}) => ({ name, label, selector: { number: { mode: "box", ...limits } } });
+    // Each form edits only its own fields. Keep nested mappings out of ha-form's flat data.
+    const group = (target, schema, changed) => {
+      const data = {};
+      for (const { name } of schema) if (target[name] != null) data[name] = target[name];
+      return this._form(schema, data, (values) => {
+        for (const { name } of schema) {
+          if (values[name] == null || values[name] === "") delete target[name];
+          else target[name] = values[name];
+        }
+        changed?.();
+      });
+    };
+    const type = c.type;
+    const fields = [group(c, [
+      { name: "name", label: t("Name"), required: true, selector: { text: {} } },
+      select("type", t("Type"), Object.entries(this._virtualTypes()).map(([value, label]) => ({ value, label })), true),
+      select("device", t("Attach to remote"), devices.map((d) => ({ value: d.name, label: d.name }))),
+    ], () => {
+      if (c.type === type) return;
+      this._editing.draft = { name: c.name, type: c.type, delay_ms: c.delay_ms, ...(c.device ? { device: c.device } : {}) };
+      this._render();
+    })];
+    if (type === "cover") {
+      fields.push(group(c, [select("open", t("Open")), select("close", t("Close")), select("stop", t("Stop")),
+        box("travel_s", t("Full travel (seconds)"), { min: 0.01, step: 0.01 })]));
+    } else if (type === "number") {
       c.min ??= 0; c.max ??= 100;
-      fields.push(field(t("Minimum"), c, "min"), field(t("Maximum"), c, "max"), field(t("Unit"), c, "unit", "text"));
+      fields.push(group(c, [box("min", t("Minimum"), { step: "any" }), box("max", t("Maximum"), { step: "any" }),
+        { name: "unit", label: t("Unit"), selector: { text: {} } }]));
       c.level ??= { mode: "direct", buttons: ["", ""] };
     } else {
       c.power ??= {};
-      fields.push(pick(t("Toggle"), c.power, "toggle"), pick(t("On"), c.power, "on"), pick(t("Off"), c.power, "off"));
+      fields.push(group(c.power, [select("toggle", t("Toggle")), select("on", t("On")), select("off", t("Off"))]));
     }
-    if (["number", "fan", "light"].includes(c.type)) {
-      const modes = [["direct", t("One button per level")], ["steps", t("Relative steps")]];
-      if (c.type !== "number") modes.unshift(empty);
-      fields.push(this._choice(t("Level control"), modes, c.level?.mode, (mode) => {
-        if (!mode) delete c.level;
-        else c.level = mode === "direct" ? { mode, buttons: ["", ""] } : { mode, steps: 3, wrap: false };
+    if (["number", "fan", "light"].includes(type)) {
+      const modes = [{ value: "direct", label: t("One button per level") }, { value: "steps", label: t("Relative steps") }];
+      const mode = { mode: c.level?.mode };
+      fields.push(group(mode, [select("mode", t("Level control"), modes, type === "number")], () => {
+        if (mode.mode === c.level?.mode) return;
+        if (!mode.mode) delete c.level;
+        else c.level = mode.mode === "direct" ? { mode: "direct", buttons: ["", ""] } : { mode: "steps", steps: 3, wrap: false };
         this._render();
       }));
       const l = c.level;
       if (l?.mode === "direct") {
         const move = (i, offset) => { l.buttons.splice(i + offset, 0, l.buttons.splice(i, 1)[0]); this._render(); };
         fields.push(el("p", { text: t("Order buttons from lowest to highest.") }));
-        if (c.type === "fan") fields.push(el("p", { text: t("Map speed zero to Off.") }));
-        l.buttons.forEach((key, i) => fields.push(el("div", { class: "level-row" }, pick(t("Level {i}", { i: i + 1 }), l.buttons, i),
+        if (type === "fan") fields.push(el("p", { text: t("Map speed zero to Off.") }));
+        l.buttons.forEach((key, i) => fields.push(el("div", { class: "level-row" },
+          this._form([select("button", t("Level {i}", { i: i + 1 }), buttons, true)], key ? { button: key } : {},
+            (v) => { l.buttons[i] = v.button || ""; }),
           i > 0 && this._icon(MDI.sent, t("Move up"), () => move(i, -1)),
           i + 1 < l.buttons.length && this._icon(MDI.received, t("Move down"), () => move(i, 1)),
           this._icon(MDI.delete, t("Remove level"), () => { l.buttons.splice(i, 1); this._render(); }))));
         fields.push(el("ha-button", { onclick: () => { l.buttons.push(""); this._render(); } }, t("Add level")));
       } else if (l) {
-        fields.push(field(t("Number of levels"), l, "steps"), pick(t("Up"), l, "up"),
-          el("label", {}, el("input", { type: "checkbox", ".checked": l.wrap, onchange: (e) => {
-            l.wrap = e.target.checked; if (l.wrap) delete l.down; this._render();
-          } }), t("Cycle back to the first level")));
-        if (!l.wrap) fields.push(pick(t("Down"), l, "down"));
+        const wrap = !!l.wrap;
+        const schema = [box("steps", t("Number of levels"), { min: 1, step: 1 }), select("up", t("Up")),
+          { name: "wrap", label: t("Cycle back to the first level"), selector: { boolean: {} } }];
+        if (!wrap) schema.push(select("down", t("Down")));
+        fields.push(group(l, schema, () => {
+          if (wrap === !!l.wrap) return;
+          if (l.wrap) delete l.down;
+          this._render();
+        }));
       }
     }
-    fields.push(field(t("Delay between presses (ms)"), c, "delay_ms"));
+    fields.push(group(c, [box("delay_ms", t("Delay between presses (ms)"), { min: 0, step: 1 })]));
     return [this._virtualHelp(), el("ha-card", {}, el("div", { class: "card-content virtual-form" }, fields))];
   }
 

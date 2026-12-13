@@ -330,3 +330,150 @@ flash_firmware:
       selector:
         config_entry:
           integration: esp32_cc1101_usb
+
+save_virtual_device:
+  name: Save virtual device
+  description: Create a virtual device or replace the configuration of an existing one. Choose buttons from one transceiver.
+  response:
+    optional: true
+  fields:
+    name:
+      name: "Name"
+      description: "Name of the virtual device."
+      required: true
+      selector:
+        text: {}
+    type:
+      name: "Type"
+      description: "Home Assistant entity type to create."
+      required: true
+      selector:
+        select: {mode: dropdown, translation_key: virtual_type, options: [switch, light, fan, cover, number]}
+    virtual_device:
+      name: "Virtual device"
+      description: "Select an entity to edit. Leave empty to create one."
+      selector:
+        entity: {filter: {domain: [switch, light, fan, cover, number], integration: esp32_cc1101_usb}}
+    remote:
+      name: "Remote"
+      description: "Attach the entity to this learned remote instead of its own device."
+      selector:
+        device: {filter: {integration: esp32_cc1101_usb}}
+    "on":
+      name: "On"
+      description: "Saved button that turns the device on."
+      selector:
+        entity: {filter: {domain: button, integration: esp32_cc1101_usb}}
+    "off":
+      name: "Off"
+      description: "Saved button that turns the device off."
+      selector:
+        entity: {filter: {domain: button, integration: esp32_cc1101_usb}}
+    toggle:
+      name: "Toggle"
+      description: "Saved button that switches between on and off."
+      selector:
+        entity: {filter: {domain: button, integration: esp32_cc1101_usb}}
+    levels:
+      name: "Level buttons"
+      description: "Select one button per level, from lowest to highest. Leave empty for relative steps."
+      selector:
+        entity: {multiple: true, filter: {domain: button, integration: esp32_cc1101_usb}}
+    up:
+      name: "Up"
+      description: "Button that raises the level or cycles to the next one."
+      selector:
+        entity: {filter: {domain: button, integration: esp32_cc1101_usb}}
+    down:
+      name: "Down"
+      description: "Button that lowers the level. Optional when cycling."
+      selector:
+        entity: {filter: {domain: button, integration: esp32_cc1101_usb}}
+    steps:
+      name: "Number of levels"
+      description: "Total levels for relative control, including the lowest and highest."
+      selector:
+        number: {min: 2, step: 1, mode: box}
+    wrap:
+      name: "Cycle levels"
+      description: "Use Up to go from the highest level back to the lowest."
+      selector:
+        boolean: {}
+    min:
+      name: "Minimum"
+      description: "Number value at the lowest level."
+      selector:
+        number: {step: any, mode: box}
+    max:
+      name: "Maximum"
+      description: "Number value at the highest level."
+      selector:
+        number: {step: any, mode: box}
+    unit:
+      name: "Unit"
+      description: "Optional unit of measurement for a number."
+      selector:
+        text: {}
+    open:
+      name: "Open"
+      description: "Button that opens the cover."
+      selector:
+        entity: {filter: {domain: button, integration: esp32_cc1101_usb}}
+    close:
+      name: "Close"
+      description: "Button that closes the cover."
+      selector:
+        entity: {filter: {domain: button, integration: esp32_cc1101_usb}}
+    stop:
+      name: "Stop"
+      description: "Button that stops the cover. Required for position control."
+      selector:
+        entity: {filter: {domain: button, integration: esp32_cc1101_usb}}
+    travel_time:
+      name: "Travel time"
+      description: "Seconds for a full opening or closing movement."
+      selector:
+        number: {min: 0.01, step: 0.01, mode: box, unit_of_measurement: s}
+    delay:
+      name: "Delay"
+      description: "Milliseconds between consecutive button presses."
+      default: 600
+      selector:
+        number: {min: 0, step: 1, mode: box, unit_of_measurement: ms}
+
+delete_virtual_device:
+  name: Delete virtual device
+  description: Remove a virtual device and its entity. The saved buttons are kept.
+  fields:
+    entity_id:
+      name: "Virtual device"
+      description: "Virtual entity to delete."
+      required: true
+      selector:
+        entity: {filter: {domain: [switch, light, fan, cover, number], integration: esp32_cc1101_usb}}
+
+sync_virtual_device:
+  name: Sync virtual device
+  description: Correct the estimated state without sending a radio signal. Provide at least one state field.
+  fields:
+    entity_id:
+      name: "Virtual device"
+      description: "Virtual entity to synchronize."
+      required: true
+      selector:
+        entity: {filter: {domain: [switch, light, fan, cover, number], integration: esp32_cc1101_usb}}
+    "on":
+      name: "Power"
+      description: "Whether the switch, light or fan is on."
+      selector:
+        boolean: {}
+    level:
+      name: "Level"
+      description: "Current level, starting at 1 for the lowest. Use the level index even for a number."
+      selector:
+        number: {min: 1, step: 1, mode: box}
+    position:
+      name: "Position"
+      description: "Cover position from 0 (closed) to 100 (open)."
+      selector:
+        number: {min: 0, max: 100, mode: slider, unit_of_measurement: "%"}

@@ -55,7 +55,7 @@ function fakeHistory(path, dispatch) {
   };
 }
 
-async function open(tab, { language = "en", data = overview(), answers = {}, prefix = "/rf-remotes" } = {}) {
+async function open(tab, { language = "en", data = overview(), answers = {}, prefix = "/rf-remotes", fab = true } = {}) {
   let Panel;
   const calls = [], toasts = [], listeners = new Map();
   const dispatch = (event) => {
@@ -66,7 +66,7 @@ async function open(tab, { language = "en", data = overview(), answers = {}, pre
   };
   const history = fakeHistory(prefix + "/" + tab, dispatch);
   const sandbox = { console, setTimeout, clearTimeout, HTMLElement: Node, CustomEvent: class { constructor(type, o) { Object.assign(this, { type }, o); } },
-    document: { createElement: (x) => new Node(x) }, customElements: { get: () => class {}, define: (_, c) => { Panel = c; } },
+    document: { createElement: (x) => new Node(x) }, customElements: { get: (tag) => tag === "ha-fab" && !fab ? undefined : class {}, define: (_, c) => { Panel = c; } },
     history, dispatchEvent: dispatch,
     addEventListener(type, fn, options) {
       if (!listeners.has(type)) listeners.set(type, new Map());
@@ -103,6 +103,57 @@ async function open(tab, { language = "en", data = overview(), answers = {}, pre
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
 const backArrow = (x) => x.all().find((node) => node.tag === "hass-tabs-subpage").backCallback();
+const formFor = (x, name) => x.all().find((n) => n.tag === "ha-form" && n.schema.some((f) => f.name === name));
+
+test("ordinary tab clicks push history and leave other links and modified clicks alone", async () => {
+  const x = await open("remotes", { prefix: "/custom" });
+  const click = (href, extra = {}) => {
+    const event = { type: "click", button: 0, ...extra, preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this.stopped = true; }, composedPath: () => [{}, { tagName: "A", getAttribute: () => href }] };
+    x.p.shadowRoot.dispatchEvent(event);
+    return event.stopped;
+  };
+  assert.ok(!click("/custom/signals", { ctrlKey: true }));
+  assert.ok(!click("/custom/signals", { button: 1 }));
+  assert.ok(!click("/custom/remotes/button/Test"));
+  assert.ok(!click("/elsewhere/virtual"));
+  assert.ok(click("/custom/remotes"));
+  assert.ok(click("/custom/virtual"));
+  assert.ok(click("/custom/signals"));
+  assert.equal(x.history.length, 3);
+  x.history.back();
+  assert.equal(x.p._tab, "virtual");
+  x.history.back();
+  assert.equal(x.p._tab, "remotes");
+  x.history.forward();
+  assert.equal(x.p._tab, "virtual");
+  x.history.forward();
+  assert.equal(x.p._tab, "signals");
+});
+
+test("extended HA fab uses the icon slot and falls back when unavailable", async () => {
+  const x = await open("remotes");
+  const fab = x.find("ha-fab", "Learn button");
+  assert.equal(fab.attrs.slot, "fab");
+  assert.equal(fab.attrs.extended, "");
+  assert.equal(fab.kids[0].attrs.slot, "icon");
+  const old = await open("virtual", { fab: false });
+  await old.find("button", "Add virtual device").click();
+  assert.ok(old.find("button", "Save"));
+});
+
+test("the virtual editor changes type, level mode and wrap through HA forms", async () => {
+  const x = await open("virtual/new");
+  formFor(x, "type").type({ name: "Lamp", type: "light", device: "Fan" });
+  formFor(x, "toggle").type({ toggle: "Fan - Light" });
+  formFor(x, "mode").type({ mode: "steps" });
+  const steps = formFor(x, "steps");
+  assert.ok(steps.schema.find((f) => f.name === "wrap").selector.boolean);
+  steps.type({ steps: 4, up: "Fan - Speed", down: "Fan - Old", wrap: true });
+  assert.equal(formFor(x, "down"), undefined);
+  await x.find("ha-fab", "Save").click();
+  assert.deepEqual({ ...x.last("virtual/save").config.level }, { mode: "steps", steps: 4, up: "Fan - Speed", wrap: true });
+});
 
 test("a button has its own URL and history preserves the list scroll and HA fields", async () => {
   const key = "Fan - A/B #1% á", data = overview();
@@ -158,12 +209,12 @@ test("new and existing virtual devices can be reached with Back, Forward and rel
   const v = { id: "desk/1", name: config.name, type: config.type, config, state: {} };
   const data = { ...overview(), virtual: [v] };
   const x = await open("virtual", { data });
-  await x.find("button", "Add virtual device").click();
+  await x.find("ha-fab", "Add virtual device").click();
   assert.equal(x.history.path, "/rf-remotes/virtual/new");
   x.history.back();
   assert.equal(x.p._editing, null);
   x.history.forward();
-  assert.match(x.page(), /Attach to remote/);
+  assert.ok(formFor(x, "device"));
   backArrow(x);
   await x.find("ha-icon-button", "Edit").click();
   assert.equal(x.history.path, "/rf-remotes/virtual/device/desk%2F1");
@@ -183,7 +234,7 @@ test("a rename replaces the editor URL even if the buttons event arrives first",
     return { key };
   } } });
   x.p._open("Fan - Light");
-  await x.find("button", "Save").click();
+  await x.find("ha-fab", "Save").click();
   assert.equal(x.history.path, "/rf-remotes/remotes/button/" + encodeURIComponent(key));
   assert.equal(x.history.length, 2);
   assert.equal(x.p._editing.key, key);
@@ -276,7 +327,7 @@ for (const key of ["Fan - Light", "Fan - Speed", "Fan - Old", "Fan - Raw"]) {
     assert.match(x.page(), /Codes.*Details/);
     const form = x.all().find((n) => n.tag === "ha-form");
     form.type({ ...form.data, name: "New", repeats: 4 });
-    await x.find("button", "Save").click();
+    await x.find("ha-fab", "Save").click();
     assert.deepEqual({ ...x.last("button/edit") }, { key, name: "New", device: "Fan", repeats: 4, send_mode: key === "Fan - Raw" ? "raw" : "code" });
     assert.equal(x.p._editing, null);
   });
@@ -292,7 +343,7 @@ test("forgetting a code keeps the others", async () => {
 
 test("learning a new button", async () => {
   const x = await open("remotes");
-  await x.find("button", "Learn button").click();
+  await x.find("ha-fab", "Learn button").click();
   await x.find("ha-button", "Next").click();
   assert.deepEqual(x.toasts, ["Fill in the remote and the button."]);
   x.all().find((n) => n.tag === "ha-form").type({ device: "Fan", name: "New" });
@@ -441,20 +492,29 @@ for (const [type, fields] of Object.entries({
     assert.equal(x.last("virtual/set_state").virtual_id, v.id);
     assert.equal(x.last("virtual/send"), undefined);
     if (type === "switch") {
-      await x.find("ha-button", "On").click();
+      formFor(x, "on").type({ on: true });
       assert.equal(x.last("virtual/send").state.on, true);
     }
+    if (config.level || type === "cover") {
+      const field = type === "cover" ? "position" : "level", form = formFor(x, field);
+      assert.equal(form.schema[0].selector.number.mode, "slider");
+      form.type({ [field]: type === "number" ? 3 : 2 });
+      assert.equal(x.last("virtual/send").state[field], type === "number" ? 3 : 2);
+    }
     await x.find("ha-icon-button", "Edit").click();
-    assert.match(x.page(), /Attach to remote.*Delay between presses/);
-    assert.ok(x.all().some((n) => n.tag === "optgroup" && n.attrs.label === "Fan"));
+    assert.ok(formFor(x, "device"));
+    assert.equal(formFor(x, "delay_ms").schema[0].selector.number.mode, "box");
+    const options = x.all().flatMap((n) => n.schema || []).flatMap((f) => f.selector.select?.options || []);
+    assert.ok(options.some((o) => o.value === "Fan - Light" && o.label === "Fan › Light"));
+    assert.ok(!x.all().some((n) => ["input", "select", "option", "output", "button"].includes(n.tag)));
     if (type === "fan") await x.find("ha-icon-button", "Move down").click();
-    await x.find("button", "Save").click();
+    await x.find("ha-fab", "Save").click();
     assert.equal(x.last("virtual/save").replacing_id, v.id);
     if (type === "fan") assert.equal(x.last("virtual/save").config.level.buttons[0], "Fan - Old");
     x.push({ what: "virtual", data: [{ ...v, broken: true }] });
     assert.match(x.page(), /Missing button/);
-    await x.find("button", "Add virtual device").click();
-    assert.match(x.page(), /Toggle/);
+    await x.find("ha-fab", "Add virtual device").click();
+    assert.ok(formFor(x, "toggle"));
   });
 }
 

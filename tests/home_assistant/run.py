@@ -324,6 +324,18 @@ async def scenario(hass, esp):
     second = next(e for e in hass.data[DOMAIN] if e != ENTRY)
     r = await ws("rf/get", entry_id=second)
     check("with its own remotes", r["devices"] == [] and len(r["transceivers"]) == 2, r)
+    # The button belongs to the second transceiver even though the first is the default.
+    await ws("rf/import", entry_id=second, content=json.dumps({"version": 2, "buttons": {
+        "Spare - Toggle": {"type": "code", "code": 0xD30017, "bits": 24, "protocol": 1, "pulse_length": 260}}}))
+    await hass.async_block_till_done()
+    toggle = (await ws("rf/get", entry_id=second))["devices"][0]["buttons"][0]["entity_id"]
+    fields = {"name": "Spare switch", "type": "switch", "toggle": toggle}
+    await hass.services.async_call(DOMAIN, "save_virtual_device", fields, blocking=True)
+    check("the button selects its own transceiver", not (await ws("rf/get", entry_id=ENTRY))["virtual"]
+          and len((await ws("rf/get", entry_id=second))["virtual"]) == 1)
+    said = await fails(hass.services.async_call(DOMAIN, "save_virtual_device",
+                       {**fields, "name": "Mixed switch", "off": "button.desk_on"}, blocking=True))
+    check("buttons from different transceivers cannot be mixed", bool(said), said)
     await hass.config_entries.async_remove(second)
     check("and removed again", list(hass.data[DOMAIN]) == [ENTRY], list(hass.data[DOMAIN]))
     try:
@@ -377,6 +389,9 @@ async def virtual_devices(hass, esp, ws):
                 break
         check("the toggle reached the receiver", signal["id"] != last and signal["direction"] == "rx"
               and signal["key"] == "Studio - Toggle", signal)
+
+    await hass.async_block_till_done()
+    await virtual_services(hass, esp, ws)
 
     # The second command also takes us beyond the first toggle's echo window.
     fan = {"power": {"toggle": "Studio - Toggle"}, "delay_ms": 1700,
@@ -463,6 +478,43 @@ async def virtual_devices(hass, esp, ws):
           == {k: v["config"] for k, v in restored.items()}, imported)
     for kind in ids:
         check(f"import adds the {kind} entity again", entity_id(kind) and state(kind) and state(kind).state != "unavailable", entity_id(kind))
+
+
+async def virtual_services(hass, esp, ws):
+    print("virtual device actions")
+    registry = er.async_get(hass)
+    studio = next(d for d in (await ws("rf/get"))["devices"] if d["name"] == "Studio")
+    buttons = {b["name"]: b["entity_id"] for b in studio["buttons"]}
+    remote = registry.async_get(buttons["Off"]).device_id
+    levels = [buttons[name] for name in ("Low", "Medium", "High")]
+    data = {"name": "Reading fan", "type": "fan", "remote": remote, "levels": levels, "off": buttons["Off"]}
+
+    async def save(**changes):
+        result = await hass.services.async_call(DOMAIN, "save_virtual_device", {**data, **changes}, blocking=True, return_response=True)
+        await hass.async_block_till_done()
+        return result
+
+    esp.sent.clear()
+    response = await save()
+    eid = response["entity_id"]
+    fan = registry.async_get(eid)
+    check("save returns the new fan and attaches it to the remote", response["id"] == "reading_fan" and fan
+          and fan.domain == "fan" and fan.device_id == remote and hass.states.get(eid), response)
+    edited = await save(virtual_device=eid, name="Reading room fan", levels=levels[::-1], delay=250)
+    config = next(v["config"] for v in (await ws("rf/get"))["virtual"] if v["id"] == response["id"])
+    check("editing keeps the entity and changes its ordered buttons", edited == response and config["name"] == "Reading room fan"
+          and config["level"]["buttons"] == ["Studio - High", "Studio - Medium", "Studio - Low"]
+          and config["power"] == {"off": "Studio - Off"} and config["delay_ms"] == 250, (edited, config))
+    await hass.services.async_call(DOMAIN, "sync_virtual_device", {"entity_id": eid, "on": True, "level": 3}, blocking=True)
+    state = hass.states.get(eid)
+    check("sync sets the fan to full speed without transmitting", state.state == "on"
+          and state.attributes.get("percentage") == 100 and not esp.sent, (state, esp.sent))
+    said = await fails(save(off="button.no_such_button"))
+    check("an unknown button is refused", bool(said), said)
+    await hass.services.async_call(DOMAIN, "delete_virtual_device", {"entity_id": eid}, blocking=True)
+    await hass.async_block_till_done()
+    check("delete removes the virtual entity and keeps its buttons", registry.async_get(eid) is None
+          and all(registry.async_get(key) for key in levels) and not (await ws("rf/get"))["virtual"])
 
 
 async def main(scenario):

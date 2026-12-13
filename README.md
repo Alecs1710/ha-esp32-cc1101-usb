@@ -42,6 +42,30 @@ For levels, choose **One button per level** or **Relative steps**. With relative
 
 Backups include the mappings. Renaming a button updates its mappings. If you delete one, open the device marked **Missing button** and repair the mapping.
 
+### Services
+
+Use these actions in automations, scripts or **Developer tools → Actions**. Choose saved button entities from the same transceiver. For example, this script action creates a six-speed fan with a separate Off button.
+
+```yaml
+- action: esp32_cc1101_usb.save_virtual_device
+  data:
+    name: Patio fan
+    type: fan
+    "off": button.patio_remote_off
+    levels:
+      - button.patio_remote_speed_1
+      - button.patio_remote_speed_2
+      - button.patio_remote_speed_3
+      - button.patio_remote_speed_4
+      - button.patio_remote_speed_5
+      - button.patio_remote_speed_6
+  response_variable: patio_fan
+```
+
+- **`save_virtual_device`** returns `id` and `entity_id` when you request a response. To edit, include the existing entity ID as `virtual_device` and supply the full configuration. Optionally set `remote` to a learned remote's Home Assistant device ID. For relative levels, replace `levels` with `steps`, `up` and `down`, or use `up` with `wrap: true` and `steps` for a cycling button. The default `delay` is 600 ms.
+- **`sync_virtual_device`** takes `entity_id` and one or more of `"on"`, `level` or `position`. Level 1 is the lowest setting, including for a number. Position is a percentage from 0 to 100. Sync sends no signal.
+- **`delete_virtual_device`** takes `entity_id` and removes the virtual device and its entity. The saved RF buttons remain available.
+
 ## Hardware Pinout (ESP32-WROOM-32 to CC1101)
 
 | CC1101 Pin | Function | ESP32-WROOM-32 Pin | Wire Color | Notes |

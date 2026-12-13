@@ -5,6 +5,32 @@ from math import isfinite
 
 KEY = "__virtual__"
 POWER = ("switch", "fan", "light")
+BUTTON_ROLES = ("on", "off", "toggle", "up", "down", "open", "close", "stop")
+
+
+def service_config(data, button, remote=None):
+    """Turn flat action fields into the same mapping the panel saves."""
+    config = {k: data[k] for k in ("name", "type", "min", "max", "unit") if k in data}
+    config["delay_ms"] = data.get("delay", 600)
+    if remote is not None:
+        config["device"] = remote
+    if "travel_time" in data:
+        config["travel_s"] = data["travel_time"]
+    roles = {k: button(data[k]) for k in BUTTON_ROLES if k in data}
+    power = {k: roles[k] for k in ("on", "off", "toggle") if k in roles}
+    if power:
+        config["power"] = power
+    config.update({k: roles[k] for k in ("open", "close", "stop") if k in roles})
+    relative = "steps" in data or "up" in roles or "down" in roles or data.get("wrap")
+    if "levels" in data:
+        if relative:
+            raise ValueError
+        config["level"] = {"mode": "direct", "buttons": [button(e) for e in data["levels"]]}
+    elif relative:
+        level = {"mode": "steps", "steps": data.get("steps"), "wrap": data.get("wrap", False)}
+        level.update({k: roles[k] for k in ("up", "down") if k in roles})
+        config["level"] = level
+    return config
 
 
 def count(config):

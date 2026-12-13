@@ -47,5 +47,147 @@
         }
       }
     }
+  },
+  "services": {
+    "save_virtual_device": {
+      "name": "Guardar dispositivo virtual",
+      "description": "Crea un dispositivo virtual o sustituye la configuración de uno existente. Elige botones de un mismo transceptor.",
+      "fields": {
+        "name": {
+          "name": "Nombre",
+          "description": "Nombre del dispositivo virtual."
+        },
+        "type": {
+          "name": "Tipo",
+          "description": "Tipo de entidad de Home Assistant que se creará."
+        },
+        "virtual_device": {
+          "name": "Dispositivo virtual",
+          "description": "Elige una entidad para editarla. Déjalo vacío para crear una."
+        },
+        "remote": {
+          "name": "Mando",
+          "description": "Asocia la entidad a este mando aprendido en lugar de crear un dispositivo independiente."
+        },
+        "on": {
+          "name": "Encender",
+          "description": "Botón guardado que enciende el dispositivo."
+        },
+        "off": {
+          "name": "Apagar",
+          "description": "Botón guardado que apaga el dispositivo."
+        },
+        "toggle": {
+          "name": "Alternar",
+          "description": "Botón guardado que alterna entre encendido y apagado."
+        },
+        "levels": {
+          "name": "Botones de nivel",
+          "description": "Elige un botón por nivel, de menor a mayor. Déjalo vacío para usar pasos relativos."
+        },
+        "up": {
+          "name": "Subir",
+          "description": "Botón que sube el nivel o pasa al siguiente."
+        },
+        "down": {
+          "name": "Bajar",
+          "description": "Botón que baja el nivel. Es opcional si los niveles son cíclicos."
+        },
+        "steps": {
+          "name": "Número de niveles",
+          "description": "Número total de niveles para el control relativo, incluidos el mínimo y el máximo."
+        },
+        "wrap": {
+          "name": "Niveles cíclicos",
+          "description": "Usa Subir para volver al nivel más bajo desde el más alto."
+        },
+        "min": {
+          "name": "Mínimo",
+          "description": "Valor de la entidad numérica en el nivel más bajo."
+        },
+        "max": {
+          "name": "Máximo",
+          "description": "Valor de la entidad numérica en el nivel más alto."
+        },
+        "unit": {
+          "name": "Unidad",
+          "description": "Unidad de medida opcional para una entidad numérica."
+        },
+        "open": {
+          "name": "Abrir",
+          "description": "Botón que abre la persiana."
+        },
+        "close": {
+          "name": "Cerrar",
+          "description": "Botón que cierra la persiana."
+        },
+        "stop": {
+          "name": "Parar",
+          "description": "Botón que detiene la persiana. Es necesario para controlar la posición."
+        },
+        "travel_time": {
+          "name": "Tiempo de recorrido",
+          "description": "Segundos que tarda la persiana en abrirse o cerrarse por completo."
+        },
+        "delay": {
+          "name": "Pausa",
+          "description": "Milisegundos entre pulsaciones consecutivas."
+        }
+      }
+    },
+    "delete_virtual_device": {
+      "name": "Eliminar dispositivo virtual",
+      "description": "Elimina un dispositivo virtual y su entidad. Se conservan los botones guardados.",
+      "fields": {
+        "entity_id": {
+          "name": "Dispositivo virtual",
+          "description": "Entidad virtual que se eliminará."
+        }
+      }
+    },
+    "sync_virtual_device": {
+      "name": "Sincronizar dispositivo virtual",
+      "description": "Corrige el estado estimado sin enviar señales de radio. Indica al menos un campo de estado.",
+      "fields": {
+        "entity_id": {
+          "name": "Dispositivo virtual",
+          "description": "Entidad virtual que se sincronizará."
+        },
+        "on": {
+          "name": "Encendido",
+          "description": "Indica si el interruptor, la luz o el ventilador está encendido."
+        },
+        "level": {
+          "name": "Nivel",
+          "description": "Nivel actual, empezando por 1 para el más bajo. Usa el índice del nivel también para una entidad numérica."
+        },
+        "position": {
+          "name": "Posición",
+          "description": "Posición de la persiana de 0 (cerrada) a 100 (abierta)."
+        }
+      }
+    }
+  },
+  "selector": {
+    "virtual_type": {
+      "options": {
+        "switch": "Interruptor",
+        "light": "Luz",
+        "fan": "Ventilador",
+        "cover": "Persiana",
+        "number": "Número"
+      }
+    }
+  },
+  "exceptions": {
+    "unknown_rf_reference": {
+      "message": "No se reconoce la entidad o el mando RF «{reference}». Elige un botón guardado, un mando aprendido o una entidad virtual de esta integración."
+    },
+    "mixed_transceivers": {
+      "message": "El dispositivo virtual, el mando y todos los botones deben pertenecer al mismo transceptor."
+    },
+    "virtual_registration": {
+      "message": "Se guardó el dispositivo virtual, pero Home Assistant aún no ha registrado su entidad."
+    }
   }
 }
