@@ -36,7 +36,7 @@ const ES = {
   "State is estimated from what Home Assistant sends and what the ESP32 hears from remotes. If it drifts, use Sync to correct it without sending anything.": "El estado se estima a partir de lo que envía Home Assistant y lo que recibe el ESP32 de los mandos. Si se desvía, usa Sincronizar para corregirlo sin enviar nada.",
   "Add a virtual device using buttons from your remotes.": "Añade un dispositivo virtual con los botones de tus mandos.",
   "Switch": "Interruptor", "Light": "Luz", "Fan": "Ventilador", "Cover": "Persiana", "Number": "Número",
-  "On": "Encender", "Off": "Apagar", "Toggle": "Alternar", "Power": "Encendido", "Unknown": "Desconocido",
+  "On": "Encendido", "Off": "Apagado", "Turn on": "Encender", "Turn off": "Apagar", "Toggle": "Alternar", "Power": "Encendido", "Unknown": "Desconocido",
   "Missing button": "Falta un botón", "Edit": "Editar",
   "Open": "Abrir", "Stop": "Parar", "It's actually…": "El estado real es…", "Sync": "Sincronizar",
   "Type": "Tipo", "Attach to remote": "Asociar al mando", "Full travel (seconds)": "Recorrido completo (segundos)",
@@ -664,7 +664,7 @@ class RfRemotesPanel extends HTMLElement {
     if (kind === "binary") {
       const direction = role === "direction", checked = direction ? value === "reverse" : value;
       const update = (on) => change(direction ? (on ? "reverse" : "forward") : on);
-      const text = el("span", { text: direction ? (checked ? t("Reverse") : t("Forward")) : "" });
+      const text = direction && el("span", { text: checked ? t("Reverse") : t("Forward") });
       const toggle = (on) => {
         if (direction) text.textContent = on ? t("Reverse") : t("Forward");
         update(on);
@@ -807,7 +807,7 @@ class RfRemotesPanel extends HTMLElement {
       if (c.type === "toggle") rows.push(select(c, "button", t("Toggle")));
       if (c.type === "set") rows.push(...(role === "direction"
         ? [select(c, "forward", t("Forward")), select(c, "reverse", t("Reverse"))]
-        : [select(c, "on", t("On")), select(c, "off", t("Off"))]));
+        : [select(c, "on", t("Turn on")), select(c, "off", t("Turn off"))]));
       if (c.type === "steps") rows.push(select(c, "up", temp ? t("Colder") : t("Up")),
         select(c, "down", temp ? t("Warmer") : t("Down")),
         field(c, "wrap", t("Cycle back to the first level"), { boolean: {} }));

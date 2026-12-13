@@ -226,8 +226,8 @@ class Walk:
         dialog = page.locator(".modal")
         await dialog.locator(".feature-row").first.wait_for()
         await self.shot("virtual-sync")
-        # Include visible labels and actions even when native sliders have no text input.
-        boxes = await dialog.locator(".feature-row > span, input:not([type=hidden]), .buttons ha-button").evaluate_all("""
+        # The controls themselves: the older switch has an invisible input larger than what is seen.
+        boxes = await dialog.locator(".feature-row > span, .feature-actions > *, .feature-range > *, .buttons ha-button").evaluate_all("""
           els => els.map(el => el.getBoundingClientRect()).filter(r => r.width && r.height)
             .map(r => [r.left, r.top, r.right, r.bottom])""")
         overlaps = [(a, b) for i, a in enumerate(boxes) for b in boxes[:i]
