@@ -42,6 +42,18 @@ For levels, choose **One button per level** or **Relative steps**. With relative
 
 Backups include the mappings. Renaming a button updates its mappings. If you delete one, open the device marked **Missing button** and repair the mapping.
 
+### Color temperature
+
+For a virtual light, open **Color temperature** and choose the saved **Warmer** and **Colder** buttons, a **Cycle** button, or all three. Leave the buttons empty for a light without temperature control.
+
+Count both endpoints. If nine presses take the light from warmest to coldest, enter **10** levels. Level 1 defaults to 2700 K and level 10 to 6500 K. Adjust these limits to match your light. Use the Kelvin slider to change the temperature or **Sync** to correct the estimate without sending anything.
+
+The default cycle goes from cold to neutral to warm and back to cold. For ten levels the presets are `10, 6, 1`. Enter a comma-separated list to change the order. Between presets, Cycle moves to the nearest warmer preset, wrapping to cold if there is none. With only Cycle mapped, the light uses the nearest available preset.
+
+Home Assistant chooses the shortest sequence of steps or cycles followed by steps. For example, going from cold to warm takes two Cycle presses instead of nine Warmer presses. **If the temperature is unknown**, the first Cycle press is assumed to select the first preset. Without Cycle, Home Assistant resets to the warm end by pressing Warmer once for each interval, then steps up to the target. For ten levels that reset takes nine presses. Sync first to avoid the reset.
+
+Physical temperature and relative brightness buttons have no effect while the light is estimated to be off. A Home Assistant request turns the light on first using the mapped power button or a direct brightness button.
+
 ### Services
 
 Use these actions in automations, scripts or **Developer tools → Actions**. Choose saved button entities from the same transceiver. For example, this script action creates a six-speed fan with a separate Off button.
@@ -63,7 +75,8 @@ Use these actions in automations, scripts or **Developer tools → Actions**. Ch
 ```
 
 - **`save_virtual_device`** returns `id` and `entity_id` when you request a response. To edit, include the existing entity ID as `virtual_device` and supply the full configuration. Optionally set `remote` to a learned remote's Home Assistant device ID. For relative levels, replace `levels` with `steps`, `up` and `down`, or use `up` with `wrap: true` and `steps` for a cycling button. The default `delay` is 600 ms.
-- **`sync_virtual_device`** takes `entity_id` and one or more of `"on"`, `level` or `position`. Level 1 is the lowest setting, including for a number. Position is a percentage from 0 to 100. Sync sends no signal.
+- For a light, add `warmer`, `colder` and/or `cycle` button entity IDs to `save_virtual_device`. Set `temperature_steps` independently of brightness, and optionally supply `cycle_presets` as a list such as `[10, 6, 1]`, `min_kelvin` and `max_kelvin`.
+- **`sync_virtual_device`** takes `entity_id` and one or more of `"on"`, `level`, `color_temp_kelvin` or `position`. Level 1 is the lowest setting, including for a number. Color temperature is rounded to the nearest level. Position is a percentage from 0 to 100. Sync sends no signal.
 - **`delete_virtual_device`** takes `entity_id` and removes the virtual device and its entity. The saved RF buttons remain available.
 
 ## Hardware Pinout (ESP32-WROOM-32 to CC1101)

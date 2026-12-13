@@ -394,6 +394,41 @@ save_virtual_device:
       description: "Total levels for relative control, including the lowest and highest."
       selector:
         number: {min: 2, step: 1, mode: box}
+    warmer:
+      name: Warmer
+      description: "Button that reduces the color temperature by one level."
+      selector:
+        entity: {filter: {domain: button, integration: esp32_cc1101_usb}}
+    colder:
+      name: Colder
+      description: "Button that increases the color temperature by one level."
+      selector:
+        entity: {filter: {domain: button, integration: esp32_cc1101_usb}}
+    cycle:
+      name: Cycle
+      description: "Button that advances to the next color temperature preset."
+      selector:
+        entity: {filter: {domain: button, integration: esp32_cc1101_usb}}
+    temperature_steps:
+      name: Temperature levels
+      description: "Number of levels including both endpoints. Defaults to 10."
+      selector:
+        number: {min: 2, step: 1, mode: box}
+    cycle_presets:
+      name: Cycle presets
+      description: "List of distinct level numbers in cycle order. Defaults to cold, neutral, warm."
+      selector:
+        object: {}
+    min_kelvin:
+      name: Warmest temperature
+      description: "Color temperature at level 1 in kelvin. Defaults to 2700 K."
+      selector:
+        number: {min: 1, step: 1, mode: box, unit_of_measurement: K}
+    max_kelvin:
+      name: Coldest temperature
+      description: "Color temperature at the highest level in kelvin. Defaults to 6500 K."
+      selector:
+        number: {min: 1, step: 1, mode: box, unit_of_measurement: K}
     wrap:
       name: "Cycle levels"
       description: "Use Up to go from the highest level back to the lowest."
@@ -472,6 +507,11 @@ sync_virtual_device:
       description: "Current level, starting at 1 for the lowest. Use the level index even for a number."
       selector:
         number: {min: 1, step: 1, mode: box}
+    color_temp_kelvin:
+      name: Color temperature
+      description: "Actual light temperature in kelvin. Sync uses the nearest level without transmitting."
+      selector:
+        number: {min: 1, step: 1, mode: box, unit_of_measurement: K}
     position:
       name: "Position"
       description: "Cover position from 0 (closed) to 100 (open)."

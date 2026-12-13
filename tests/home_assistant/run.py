@@ -347,7 +347,7 @@ async def scenario(hass, esp):
 async def virtual_devices(hass, esp, ws):
     print("virtual devices")
     # Separate buttons for each action, so a press cannot change another estimate.
-    commands = "Toggle Low Medium High Spare On Off Up Down Open Close Stop".split()
+    commands = "Toggle Low Medium High Spare On Off Up Down Open Close Stop Lamp Brighter Dimmer Warmer Colder Cycle".split()
     codes = {name: 0xC10000 + i * 0x101 for i, name in enumerate(commands)}
     buttons = {f"Studio - {name}": {"type": "code", "code": code, "bits": 24, "protocol": 1, "pulse_length": 260}
                for name, code in codes.items()}
@@ -378,17 +378,17 @@ async def virtual_devices(hass, esp, ws):
     async def overview():
         return {v["id"]: v for v in (await ws("rf/get"))["virtual"]}
 
-    async def toggle():
+    async def receive(command):
         # A missing frame must not look like a suppressed echo.
         last = (await ws("rf/get"))["signals"][0]["id"]
-        esp.hear(codes["Toggle"], bits=24)
+        esp.hear(codes[command], bits=24)
         for _ in range(50):
             await asyncio.sleep(0.02)
             signal = (await ws("rf/get"))["signals"][0]
             if signal["id"] != last:
                 break
-        check("the toggle reached the receiver", signal["id"] != last and signal["direction"] == "rx"
-              and signal["key"] == "Studio - Toggle", signal)
+        check(f"{command} reached the receiver", signal["id"] != last and signal["direction"] == "rx"
+              and signal["key"] == f"Studio - {command}", signal)
 
     await hass.async_block_till_done()
     await virtual_services(hass, esp, ws)
@@ -403,16 +403,16 @@ async def virtual_devices(hass, esp, ws):
     check("the two presses are spaced by the configured delay",
           len(esp.sent) == 2 and 1.65 <= esp.sent[1]["at"] - esp.sent[0]["at"] <= 2.4, esp.sent)
     check("the fan is on at 66 percent", state("fan").state == "on" and state("fan").attributes.get("percentage") == 66, state("fan"))
-    await toggle()
+    await receive("Toggle")
     check("the physical toggle turns the fan off", state("fan").state == "off", state("fan"))
     esp.sent.clear()
     await ws("rf/send", key="Studio - Toggle")
     check("sending the saved toggle turns it on", sent() == [codes["Toggle"]] and state("fan").state == "on", esp.sent)
-    await toggle()
+    await receive("Toggle")
     check("an echo within one second does not toggle again",
           esp.sent and clock() - esp.sent[0]["at"] < 1 and state("fan").state == "on", state("fan"))
     await asyncio.sleep(1.6)
-    await toggle()
+    await receive("Toggle")
     check("the same press after the echo window counts", state("fan").state == "off", state("fan"))
 
     await create("switch", power={"on": "Studio - On", "off": "Studio - Off"})
@@ -448,11 +448,50 @@ async def virtual_devices(hass, esp, ws):
     broken = (await overview())[ids["fan"]]
     check("a missing speed marks the fan broken and unavailable", broken["broken"] and state("fan").state == "unavailable", broken)
 
-    # Repair the mapping so all four estimates can be checked across the reload.
+    # Repair the mapping so all estimates can be checked across the reload.
     fan["level"]["buttons"][2] = "Studio - Spare"
     await ws("rf/virtual/save", config={"name": "Studio fan", "type": "fan", **fan}, replacing_id=ids["fan"])
     await hass.async_block_till_done()
     await ws("rf/virtual/set_state", virtual_id=ids["fan"], state={"on": True, "level": 3})
+    print("virtual light temperature")
+    studio = next(d for d in (await ws("rf/get"))["devices"] if d["name"] == "Studio")
+    buttons = {b["name"]: b["entity_id"] for b in studio["buttons"]}
+    lamp = await hass.services.async_call(DOMAIN, "save_virtual_device", {
+        "name": "Studio light", "type": "light", "toggle": buttons["Lamp"], "delay": 50,
+        "up": buttons["Brighter"], "down": buttons["Dimmer"], "steps": 10,
+        "warmer": buttons["Warmer"], "colder": buttons["Colder"], "cycle": buttons["Cycle"], "temperature_steps": 10,
+    }, blocking=True, return_response=True)
+    ids["light"] = lamp["id"]
+    await hass.async_block_till_done()
+
+    async def sync_light(on, kelvin):
+        await hass.services.async_call(DOMAIN, "sync_virtual_device", {
+            "entity_id": lamp["entity_id"], "on": on, "level": 4, "color_temp_kelvin": kelvin,
+        }, blocking=True)
+
+    esp.sent.clear()
+    await sync_light(False, 2700)
+    await receive("Colder")
+    check("Colder has no effect while off", state("light").state == "off"
+          and (await overview())[ids["light"]]["state"]["temp"] == 1, state("light"))
+    await sync_light(True, 6500)
+    attrs = state("light").attributes
+    check("the light reports the synced temperature and range", attrs.get("color_mode") == "color_temp"
+          and attrs.get("color_temp_kelvin") == attrs.get("max_color_temp_kelvin") == 6500
+          and attrs.get("min_color_temp_kelvin") == 2700, attrs)
+    # Receive before transmitting Cycle so this physical press is outside the echo window.
+    await receive("Cycle")
+    check("the remote cycles from cold to neutral", (await overview())[ids["light"]]["state"]["temp"] == 6, state("light"))
+    await sync_light(True, 6500)
+    check("sync and physical presses send nothing", not esp.sent, esp.sent)
+    await call("light", "turn_on", color_temp_kelvin=2700)
+    check("two cycle presses reach warm from cold", sent() == [codes["Cycle"]] * 2
+          and state("light").attributes.get("color_temp_kelvin") == 2700, (esp.sent, state("light")))
+    esp.sent.clear()
+    await call("light", "turn_on", brightness=128, color_temp_kelvin=6500)
+    check("one command changes both brightness and temperature", sent() == [codes["Brighter"], codes["Cycle"]]
+          and (await overview())[ids["light"]]["state"] == {"on": True, "level": 5, "temp": 10}, esp.sent)
+
     estimates = {kind: (entity_id(kind), state(kind).state, state(kind).attributes.get("rf_estimate")) for kind in ids}
     before = {s.entity_id for s in hass.states.async_all()}
     check("reload", await hass.config_entries.async_reload(ENTRY))

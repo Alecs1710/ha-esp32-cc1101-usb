@@ -32,6 +32,10 @@ SAVE = vol.Schema({
     **{vol.Optional(role): cv.entity_id for role in virtual.BUTTON_ROLES},
     vol.Optional("levels"): vol.All(cv.ensure_list, [cv.entity_id], vol.Length(min=1)),
     vol.Optional("steps"): vol.All(_integer, vol.Range(min=2)),
+    vol.Optional("temperature_steps"): vol.All(_integer, vol.Range(min=2)),
+    vol.Optional("cycle_presets"): vol.All([_integer], vol.Length(min=1)),
+    vol.Optional("min_kelvin"): vol.All(_integer, vol.Range(min=1)),
+    vol.Optional("max_kelvin"): vol.All(_integer, vol.Range(min=1)),
     vol.Optional("wrap"): cv.boolean,
     vol.Optional("min"): vol.Coerce(float),
     vol.Optional("max"): vol.Coerce(float),
@@ -43,6 +47,7 @@ DELETE = vol.Schema({vol.Required("entity_id"): cv.entity_id})
 SYNC = DELETE.extend({
     vol.Optional("on"): cv.boolean,
     vol.Optional("level"): vol.All(_integer, vol.Range(min=1)),
+    vol.Optional("color_temp_kelvin"): vol.All(_integer, vol.Range(min=1)),
     vol.Optional("position"): vol.All(vol.Coerce(float), vol.Range(min=0, max=100)),
 })
 
@@ -150,4 +155,10 @@ async def delete(call: ServiceCall) -> None:
 
 async def sync(call: ServiceCall) -> None:
     device = _device(call.hass, call.data["entity_id"])
-    await device.sync({k: v for k, v in call.data.items() if k != "entity_id"})
+    state = {k: v for k, v in call.data.items() if k != "entity_id"}
+    if "color_temp_kelvin" in state:
+        temp = device.config.get("temperature")
+        if not temp:
+            raise error(call.hass, "virtual_target")
+        state["temp"] = virtual.temperature_level(temp, state.pop("color_temp_kelvin"))
+    await device.sync(state)

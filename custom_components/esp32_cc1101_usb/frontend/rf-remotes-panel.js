@@ -25,6 +25,11 @@ const ENOUGH = 4; // accepted: one may have been missed
 
 // The panel's texts are written in English where they are used; this is their Spanish.
 const ES = {
+  "Color temperature": "Temperatura de color", "Warmer": "Más cálida", "Colder": "Más fría", "Cycle": "Ciclo",
+  "Temperature levels": "Niveles de temperatura", "Cycle presets": "Preajustes del ciclo",
+  "Warmest (K)": "Más cálida (K)", "Coldest (K)": "Más fría (K)",
+  "Choose Warmer and Colder, Cycle, or all three. Leave the buttons empty to disable temperature control.": "Elige Más cálida y Más fría, Ciclo o los tres. Deja los botones vacíos para desactivar el control de temperatura.",
+  "Levels in cycle order, separated by commas. Leave empty for cold, neutral, warm.": "Niveles en orden de ciclo, separados por comas. Déjalo vacío para fría, neutra y cálida.",
   "Virtual devices": "Dispositivos virtuales", "Add virtual device": "Añadir dispositivo virtual",
   "State is estimated from what Home Assistant sends and what the ESP32 hears from remotes. If it drifts, use Sync to correct it without sending anything.": "El estado se estima a partir de lo que envía Home Assistant y lo que recibe el ESP32 de los mandos. Si se desvía, usa Sincronizar para corregirlo sin enviar nada.",
   "Add a virtual device using buttons from your remotes.": "Añade un dispositivo virtual con los botones de tus mandos.",
@@ -588,6 +593,7 @@ class RfRemotesPanel extends HTMLElement {
         if (s.on != null) labels.push(s.on ? t("On") : t("Off"));
         if (s.position != null) labels.push((s.moving === 1 ? "↑ " : s.moving === -1 ? "↓ " : "") + Math.round(s.position) + "%");
         if (s.level != null) labels.push(this._levelLabel(c, s.level, n));
+        if (s.temp != null && c.temperature) labels.push(this._kelvin(c.temperature, s.temp) + " K");
         const edit = () => this._editVirtual(v);
         return el("ha-card", {}, this._item({ icon: MDI[v.type], head: v.name, onclick: edit,
           sub: [this._virtualTypes()[v.type], chip(labels.join(" · ") || t("Unknown")), v.broken && chip(t("Missing button"), "warn")],
@@ -599,6 +605,10 @@ class RfRemotesPanel extends HTMLElement {
     if (c.type !== "number") return t("Level {i} of {n}", { i: level, n });
     const value = c.min + (level - 1) * (c.max - c.min) / (n - 1);
     return value.toLocaleString(undefined, { maximumFractionDigits: 6 }) + " " + (c.unit || "");
+  }
+  _kelvin(temp, level) {
+    const { min_kelvin: min = 2700, max_kelvin: max = 6500, steps } = temp;
+    return Math.round(min + (level - 1) * (max - min) / (steps - 1));
   }
   _virtualControls(v, sync) {
     const { config: c, state: s } = v, power = c.power || {}, controls = [], draft = {};
@@ -634,6 +644,11 @@ class RfRemotesPanel extends HTMLElement {
         control("level", t("Level"), { number: { mode: "slider", min: 1, max: n, step: 1 } }, level);
       } else draft.level = 1;
     }
+    if (c.temperature) {
+      const { min_kelvin: min = 2700, max_kelvin: max = 6500, steps } = c.temperature;
+      control("temp", t("Color temperature"), { number: { mode: "slider", min, max, step: 1, unit_of_measurement: "K" } },
+        this._kelvin(c.temperature, s.temp ?? 1), (value) => 1 + Math.round((value - min) * (steps - 1) / (max - min)));
+    }
     if (sync) controls.push(this._cancel(), el("ha-button", { onclick: async () => { if (await submit(draft)) this._closeModal(); } }, t("Sync")));
     else controls.push(el("ha-button", { appearance: "plain", onclick: () =>
       this._modal(t("It's actually…"), el("p", { text: v.name }), this._virtualControls(v, true)) }, t("Sync")));
@@ -646,6 +661,12 @@ class RfRemotesPanel extends HTMLElement {
     const { id, draft } = this._editing;
     // Deleted optional buttons appear as blank choices. Saving accepts leaving them unmapped.
     const config = JSON.parse(JSON.stringify(draft, (key, value) => value === null ? undefined : value));
+    const temp = config.temperature;
+    if (temp) {
+      if (!temp.warmer && !temp.colder && !temp.cycle) delete config.temperature;
+      else if (!temp.cycle) delete temp.presets;
+      else if (typeof temp.presets === "string") temp.presets = temp.presets.split(",").map(Number);
+    }
     const values = { config, ...(id ? { replacing_id: id } : {}) };
     if (await this._do(() => this.ws("virtual/save", values), t("Saved."), this._notSaved) && this._editing?.draft === draft) this._backToList();
   }
@@ -727,6 +748,21 @@ class RfRemotesPanel extends HTMLElement {
           this._render();
         }));
       }
+    }
+    if (type === "light") {
+      const temp = c.temperature ??= { steps: 10 };
+      temp.min_kelvin ??= 2700;
+      temp.max_kelvin ??= 6500;
+      if (Array.isArray(temp.presets)) temp.presets = temp.presets.join(", ");
+      fields.push(el("h3", { text: t("Color temperature") }),
+        el("p", { class: "hint", text: t("Choose Warmer and Colder, Cycle, or all three. Leave the buttons empty to disable temperature control.") }),
+        group(temp, [
+          select("warmer", t("Warmer")), select("colder", t("Colder")), select("cycle", t("Cycle")),
+          box("steps", t("Temperature levels"), { min: 2, step: 1 }),
+          { name: "presets", label: t("Cycle presets"), selector: { text: {} },
+            helper: t("Levels in cycle order, separated by commas. Leave empty for cold, neutral, warm.") },
+          box("min_kelvin", t("Warmest (K)"), { min: 1, step: 1 }), box("max_kelvin", t("Coldest (K)"), { min: 1, step: 1 }),
+        ]));
     }
     fields.push(group(c, [box("delay_ms", t("Delay between presses (ms)"), { min: 0, step: 1 })]));
     return [this._virtualHelp(), el("ha-card", {}, el("div", { class: "card-content virtual-form" }, fields))];

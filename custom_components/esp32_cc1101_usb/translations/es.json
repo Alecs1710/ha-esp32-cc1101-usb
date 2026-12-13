@@ -97,6 +97,34 @@
           "name": "Número de niveles",
           "description": "Número total de niveles para el control relativo, incluidos el mínimo y el máximo."
         },
+        "warmer": {
+          "name": "Más cálida",
+          "description": "Botón que reduce la temperatura de color un nivel."
+        },
+        "colder": {
+          "name": "Más fría",
+          "description": "Botón que aumenta la temperatura de color un nivel."
+        },
+        "cycle": {
+          "name": "Ciclo",
+          "description": "Botón que pasa al siguiente preajuste de temperatura de color."
+        },
+        "temperature_steps": {
+          "name": "Niveles de temperatura",
+          "description": "Número de niveles incluidos ambos extremos. El valor predeterminado es 10."
+        },
+        "cycle_presets": {
+          "name": "Preajustes del ciclo",
+          "description": "Lista de niveles distintos en orden de ciclo. El orden predeterminado es fría, neutra y cálida."
+        },
+        "min_kelvin": {
+          "name": "Temperatura más cálida",
+          "description": "Temperatura de color del nivel 1 en kelvin. El valor predeterminado es 2700 K."
+        },
+        "max_kelvin": {
+          "name": "Temperatura más fría",
+          "description": "Temperatura de color del nivel más alto en kelvin. El valor predeterminado es 6500 K."
+        },
         "wrap": {
           "name": "Niveles cíclicos",
           "description": "Usa Subir para volver al nivel más bajo desde el más alto."
@@ -160,6 +188,10 @@
         "level": {
           "name": "Nivel",
           "description": "Nivel actual, empezando por 1 para el más bajo. Usa el índice del nivel también para una entidad numérica."
+        },
+        "color_temp_kelvin": {
+          "name": "Temperatura de color",
+          "description": "Temperatura real de la luz en kelvin. Se sincroniza con el nivel más cercano sin enviar señales."
         },
         "position": {
           "name": "Posición",

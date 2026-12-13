@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Virtual lights can now estimate and set color temperature using Warmer, Colder and Cycle buttons. Control and sync the temperature in kelvin, and combine it with brightness in one Home Assistant action.
+- Physical temperature and relative brightness presses are ignored while the light is off.
+
 - Browser Back and Forward now visit each RF panel tab in order.
 - Virtual devices use Home Assistant's own button pickers, switches, sliders and editor fields. The panel also uses Home Assistant's floating action button when available.
 - Automations and scripts can now create, edit, sync and delete virtual devices with `save_virtual_device`, `sync_virtual_device` and `delete_virtual_device`.

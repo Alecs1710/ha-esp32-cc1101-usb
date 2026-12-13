@@ -511,12 +511,44 @@ for (const [type, fields] of Object.entries({
     await x.find("ha-fab", "Save").click();
     assert.equal(x.last("virtual/save").replacing_id, v.id);
     if (type === "fan") assert.equal(x.last("virtual/save").config.level.buttons[0], "Fan - Old");
+    if (type === "light") assert.equal(x.last("virtual/save").config.temperature, undefined);
     x.push({ what: "virtual", data: [{ ...v, broken: true }] });
     assert.match(x.page(), /Missing button/);
     await x.find("ha-fab", "Add virtual device").click();
     assert.ok(formFor(x, "toggle"));
   });
 }
+
+test("light temperature uses kelvin for controls and ordered levels in the editor", async () => {
+  const temperature = { warmer: "Fan - Speed", colder: "Fan - Old", cycle: "Fan - Raw", steps: 10,
+    presets: [10, 6, 1], min_kelvin: 2700, max_kelvin: 6500 };
+  const config = { type: "light", name: "Lamp", power: { toggle: "Fan - Light" }, temperature };
+  const v = { id: "lamp", name: config.name, type: "light", config, state: { on: true, temp: 10 } };
+  const x = await open("virtual", { data: { ...overview(), virtual: [v] } });
+  assert.match(x.page(), /6500 K/);
+  const slider = formFor(x, "temp");
+  assert.equal(slider.schema[0].selector.number.mode, "slider");
+  assert.equal(slider.data.temp, 6500);
+  slider.type({ temp: 2700 });
+  assert.equal(x.last("virtual/send").state.temp, 1);
+  await x.find("ha-button", "Sync").click();
+  const sync = [...x.p._modalEl.all()].find((n) => n.schema?.[0].name === "temp");
+  sync.type({ temp: 4600 });
+  await x.find("ha-button", "Sync", x.p._modalEl).click();
+  assert.equal(x.last("virtual/set_state").state.temp, 6);
+  assert.equal(x.calls.filter(([cmd]) => cmd === "virtual/send").length, 1);
+  await x.find("ha-icon-button", "Edit").click();
+  assert.match(x.page(), /Color temperature/);
+  const editor = formFor(x, "warmer");
+  assert.equal(editor.data.presets, "10, 6, 1");
+  assert.equal(editor.data.cycle, "Fan - Raw");
+  assert.equal(editor.schema.find((f) => f.name === "min_kelvin").selector.number.mode, "box");
+  editor.type({ ...editor.data, presets: "10, 5, 1", min_kelvin: 3000 });
+  await x.find("ha-fab", "Save").click();
+  const saved = x.last("virtual/save").config.temperature;
+  assert.deepEqual([...saved.presets], [10, 5, 1]);
+  assert.equal(saved.min_kelvin, 3000);
+});
 
 test("every text has its Spanish, with the same values in it", async () => {
   const table = Object.fromEntries([...SOURCE.slice(SOURCE.indexOf("const ES = {"), SOURCE.indexOf("let spanish")).matchAll(/"((?:[^"\\]|\\.)*)": "((?:[^"\\]|\\.)*)"/g)].map((m) => [m[1], m[2]]));

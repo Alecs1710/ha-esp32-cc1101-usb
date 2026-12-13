@@ -97,6 +97,34 @@
           "name": "Number of levels",
           "description": "Total levels for relative control, including the lowest and highest."
         },
+        "warmer": {
+          "name": "Warmer",
+          "description": "Button that reduces the color temperature by one level."
+        },
+        "colder": {
+          "name": "Colder",
+          "description": "Button that increases the color temperature by one level."
+        },
+        "cycle": {
+          "name": "Cycle",
+          "description": "Button that advances to the next color temperature preset."
+        },
+        "temperature_steps": {
+          "name": "Temperature levels",
+          "description": "Number of levels including both endpoints. Defaults to 10."
+        },
+        "cycle_presets": {
+          "name": "Cycle presets",
+          "description": "List of distinct level numbers in cycle order. Defaults to cold, neutral, warm."
+        },
+        "min_kelvin": {
+          "name": "Warmest temperature",
+          "description": "Color temperature at level 1 in kelvin. Defaults to 2700 K."
+        },
+        "max_kelvin": {
+          "name": "Coldest temperature",
+          "description": "Color temperature at the highest level in kelvin. Defaults to 6500 K."
+        },
         "wrap": {
           "name": "Cycle levels",
           "description": "Use Up to go from the highest level back to the lowest."
@@ -160,6 +188,10 @@
         "level": {
           "name": "Level",
           "description": "Current level, starting at 1 for the lowest. Use the level index even for a number."
+        },
+        "color_temp_kelvin": {
+          "name": "Color temperature",
+          "description": "Actual light temperature in kelvin. Sync uses the nearest level without transmitting."
         },
         "position": {
           "name": "Position",

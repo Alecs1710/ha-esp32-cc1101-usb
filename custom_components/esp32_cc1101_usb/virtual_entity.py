@@ -42,7 +42,7 @@ class VirtualEntity(RestoreEntity):
 
     @property
     def extra_state_attributes(self):
-        return {"rf_estimate": {k: v for k, v in self.device.state.items() if k in ("on", "position", "level")}}
+        return {"rf_estimate": {k: v for k, v in self.device.state.items() if k in ("on", "position", "level", "temp")}}
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
