@@ -206,6 +206,34 @@
           "description": "Cover position from 0 (closed) to 100 (open)."
         }
       }
+    },
+    "export": {
+      "name": "Export",
+      "description": "Answers the remotes with their buttons, the virtual devices, or both, as the text of a file that Import in the RF panel takes.",
+      "fields": {
+        "what": {
+          "name": "What",
+          "description": "What to export."
+        },
+        "config_entry_id": {
+          "name": "Transceiver",
+          "description": "Only needed with more than one ESP32."
+        }
+      }
+    },
+    "get_signals": {
+      "name": "Get signals",
+      "description": "Answers the signals received and sent since Home Assistant started, newest first, with the code and button of each.",
+      "fields": {
+        "limit": {
+          "name": "Limit",
+          "description": "How many signals at most."
+        },
+        "config_entry_id": {
+          "name": "Transceiver",
+          "description": "Only needed with more than one ESP32."
+        }
+      }
     }
   },
   "selector": {
@@ -216,6 +244,13 @@
         "fan": "Fan",
         "cover": "Cover",
         "number": "Number"
+      }
+    },
+    "export": {
+      "options": {
+        "complete": "Everything",
+        "buttons": "Buttons",
+        "virtual": "Virtual devices"
       }
     }
   },

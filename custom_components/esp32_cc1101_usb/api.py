@@ -19,7 +19,7 @@ from homeassistant.helpers import entity_registry as er
 from . import codes
 from .client import serial_ports
 from .config_flow import current_settings, settings_fields, settings_schema, split_settings
-from .const import CONF_PORT, DOMAIN, FIRMWARE_VERSION
+from .const import CONF_PORT, DOMAIN, EXPORTS, FIRMWARE_VERSION
 from .hub import RfHub
 from .texts import error
 
@@ -65,7 +65,7 @@ def _devices(hub: RfHub) -> list[dict[str, Any]]:
     return out
 
 
-def _signal(hub: RfHub, s: dict[str, Any]) -> dict[str, Any]:
+def signal(hub: RfHub, s: dict[str, Any]) -> dict[str, Any]:
     """A received or sent signal. "similar" is the button it could be another press of, if it is not known."""
     unknown = s["key"] is None and s["code"] is not None
     return {
@@ -99,7 +99,7 @@ async def _get(hub: RfHub, msg: dict[str, Any]) -> dict[str, Any]:
         "status": _status(hub),
         "devices": _devices(hub),
         "virtual": [device.overview() for device in hub.virtual.values()],
-        "signals": [_signal(hub, s) for s in reversed(hub.signals)],
+        "signals": [signal(hub, s) for s in reversed(hub.signals)],
         "learning": _learning(hub),
     }
 
@@ -182,11 +182,15 @@ async def _virtual_send(hub, msg):
 
 
 async def _export(hub: RfHub, msg: dict[str, Any]) -> dict[str, Any]:
-    return {"content": hub.export()}
+    return {"content": hub.export(msg["what"])}
 
 
 async def _import(hub: RfHub, msg: dict[str, Any]) -> dict[str, Any]:
-    return {"count": await hub.async_import(msg["content"], msg["replace"])}
+    return await hub.async_import(msg["content"], msg["replace"])
+
+
+async def _import_preview(hub: RfHub, msg: dict[str, Any]) -> dict[str, Any]:
+    return hub.import_preview(msg["content"], msg["replace"])
 
 
 async def _radio_get(hub: RfHub, msg: dict[str, Any]) -> dict[str, Any]:
@@ -234,8 +238,9 @@ _COMMANDS: dict[str, tuple[Callable[[RfHub, dict[str, Any]], Awaitable[Any]], di
     "button/delete": (_button_delete, {vol.Required("key"): str}),
     "device/rename": (_device_rename, {vol.Required("device"): str, vol.Required("name"): str}),
     "device/delete": (_device_delete, {vol.Required("device"): str}),
-    "export": (_export, {}),
+    "export": (_export, {vol.Optional("what", default="complete"): vol.In(EXPORTS)}),
     "import": (_import, {vol.Required("content"): str, vol.Optional("replace", default=False): bool}),
+    "import/preview": (_import_preview, {vol.Required("content"): str, vol.Optional("replace", default=False): bool}),
     "radio/get": (_radio_get, {}),
     "radio/set": (_radio_set, {vol.Required("settings"): dict}),
     "radio/reset": (_radio_reset, {}),
@@ -266,7 +271,7 @@ def _subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
     def changed(what: str) -> None:
         data = None
         if what == "signals" and hub.signals:
-            data = _signal(hub, hub.signals[-1])
+            data = signal(hub, hub.signals[-1])
         elif what == "virtual":
             data = [device.overview() for device in hub.virtual.values()]
         elif what == "learning":

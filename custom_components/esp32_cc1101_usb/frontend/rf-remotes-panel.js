@@ -1,6 +1,9 @@
 // RF panel: the remotes learned by the ESP32 + CC1101, what it receives, and its radio. Built with Home Assistant's
 // own elements (hass-tabs-subpage, ha-card, ha-form). Talks to the integration over the websocket (api.py).
 
+// The shared parts (building elements, dialogs, moving between pages) come from ha-panel-kit, in ./kit/.
+import { el, loadHaElements, toast, KIT_STYLE, defineOnce, createDialogs, createRouter, copyText, saveFile } from "./kit/js/index.js?v=0.2.0";
+
 const DOMAIN = "esp32_cc1101_usb";
 const MDI = {
   switch: "M7 5H17A7 7 0 0 1 17 19H7A7 7 0 0 1 7 5M17 7A5 5 0 1 0 17 17A5 5 0 1 0 17 7",
@@ -117,40 +120,24 @@ const ES = {
   "How many times in a row a signal is sent, unless the button has its own number.": "Cuántas veces seguidas se envía una señal, salvo que el botón tenga su propio número.",
   "Times received before it counts": "Veces recibida para que cuente", "Receiver bandwidth": "Ancho de banda del receptor", "What to receive": "Qué recibir",
   "“All” also reports signals no code can be read from; buttons saved as a recording need it.": "«All» también muestra las señales sin código legible; hace falta para los botones guardados como grabación.",
-  "Backup": "Copia de seguridad", "All remotes, buttons and virtual devices in one file.": "Todos los mandos, botones y dispositivos virtuales en un archivo.", "Export": "Exportar", "Import…": "Importar…",
-  "Import a backup": "Importar una copia", "Matching buttons and virtual devices are replaced.": "Se sustituyen los botones y dispositivos virtuales que coincidan.",
-  "Delete remotes and virtual devices missing from the backup": "Eliminar los mandos y dispositivos virtuales que no estén en la copia", "Import": "Importar", "{n} buttons imported.": "{n} botones importados.",
-  "Choose file…": "Elegir archivo…", "Or paste the backup here": "O pega la copia aquí",
-  "Choose a file or paste a backup.": "Elige un archivo o pega una copia.",
+  "Backup": "Copia de seguridad", "Buttons, virtual devices or everything, to keep or to use in another Home Assistant.": "Botones, dispositivos virtuales o todo, para guardarlo o usarlo en otro Home Assistant.", "Export": "Exportar", "Export…": "Exportar…", "Import…": "Importar…",
+  "What to export": "Qué exportar", "Buttons": "Botones", "Everything": "Todo", "Save file": "Guardar archivo", "Copy": "Copiar", "Copy log": "Copiar registro",
+  "The remotes with their buttons, and the virtual devices.": "Los mandos con sus botones y los dispositivos virtuales.", "The remotes with their buttons.": "Los mandos con sus botones.",
+  "Only the virtual devices. To use them elsewhere, the buttons they press must be there too.": "Solo los dispositivos virtuales. Para usarlos en otro sitio, los botones que pulsan también deben estar allí.",
+  "Copied.": "Copiado.", "The browser did not allow copying.": "El navegador no permitió copiar.", "Nothing to copy yet.": "Aún no hay nada que copiar.",
+  "What has the same name is replaced. Nothing changes until you confirm.": "Lo que tenga el mismo nombre se sustituye. No cambia nada hasta que lo confirmes.",
+  "Choose file…": "Elegir archivo…", "Or paste the export here": "O pega la exportación aquí", "Choose a file or paste an export.": "Elige un archivo o pega una exportación.",
+  "Delete what is missing from the file": "Eliminar lo que no esté en el archivo",
+  "Only of the kinds that are in it: a file with buttons leaves the virtual devices alone.": "Solo de los tipos que contiene: un archivo con botones no toca los dispositivos virtuales.",
+  "Import": "Importar", "Import this?": "¿Importar esto?", "Back": "Atrás", "none": "ninguno",
+  "{n} new": "{n} nuevos", "{n} replaced": "{n} sustituidos", "{n} deleted": "{n} eliminados",
+  "These are deleted: {names}. Automations that use them stop working.": "Se eliminan: {names}. Las automatizaciones que los usen dejarán de funcionar.",
+  "These use buttons that are not here, to be chosen again afterwards: {names}.": "Usan botones que no están aquí y habrá que volver a elegir: {names}.",
+  "Imported: {buttons} buttons and {virtual} virtual devices.": "Importado: {buttons} botones y {virtual} dispositivos virtuales.",
 };
 let spanish = false;
 const t = (text, values = {}) => ((spanish && ES[text]) || text).replace(/\{(\w+)\}/g, (_, k) => values[k] ?? "");
 
-// Home Assistant loads its form controls lazily; loading the automation editor makes them available.
-async function loadHaElements() {
-  if (customElements.get("ha-form") && customElements.get("hass-tabs-subpage")) return;
-  await customElements.whenDefined("partial-panel-resolver");
-  const ppr = document.createElement("partial-panel-resolver");
-  ppr.hass = { panels: [{ url_path: "tmp", component_name: "config" }] };
-  ppr._updateRoutes();
-  await ppr.routerOptions.routes.tmp.load();
-  await customElements.whenDefined("ha-panel-config");
-  await document.createElement("ha-panel-config").routerOptions.routes.automation.load();
-}
-
-const el = (tag, attrs, ...kids) => {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (k.startsWith(".")) { if (v !== undefined) e[k.slice(1)] = v; continue; }
-    if (v === undefined || v === null || v === false) continue;
-    if (k === "class") e.className = v;
-    else if (k === "text") e.textContent = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-    else e.setAttribute(k, v === true ? "" : v);
-  }
-  e.append(...kids.flat().filter(Boolean));
-  return e;
-};
 const chip = (text, kind = "") => el("span", { class: `chip ${kind}`, text });
 const fmtTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
@@ -202,8 +189,6 @@ ha-alert{display:block;margin-bottom:16px}
 .chip.bad{background:color-mix(in srgb,var(--error-color,#db4437) 15%,transparent);color:color-mix(in srgb,var(--error-color,#db4437) 55%,var(--primary-text-color))}
 .chip.code{font-family:var(--ha-font-family-code,monospace);font-weight:400}
 .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-button.fab{display:inline-flex;align-items:center;gap:12px;height:56px;padding:0 20px 0 16px;border:none;border-radius:16px;background:var(--primary-color);color:var(--text-primary-color,#fff);font:inherit;font-size:14px;font-weight:500;letter-spacing:.1px;cursor:pointer;box-shadow:0 3px 5px -1px rgba(0,0,0,.2),0 6px 10px rgba(0,0,0,.14)}
-button.fab:hover{filter:brightness(1.08)}
 .kv{border-top:1px solid var(--divider-color)}
 .kv .row{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 16px;min-height:24px;border-bottom:1px solid var(--divider-color)}
 .kv .row:last-child{border-bottom:none}
@@ -213,10 +198,8 @@ button.fab:hover{filter:brightness(1.08)}
 .kv+.actions{padding-top:12px;border-top:1px solid var(--divider-color)}
 .empty{padding:32px 16px;text-align:center;color:var(--secondary-text-color)}
 .empty.small{padding:8px 16px 24px}
-.modal{position:fixed;inset:0;z-index:10;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:16px}
-.modal .box{background:var(--ha-dialog-surface-background,var(--mdc-theme-surface,var(--c-surface)));color:var(--primary-text-color);border-radius:var(--ha-dialog-border-radius,24px);width:min(560px,100%);max-height:90vh;overflow:auto;padding:24px;box-sizing:border-box;box-shadow:0 8px 32px rgba(0,0,0,.35)}
-.modal .top{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.modal h2{margin:0;flex:1;font-size:var(--ha-font-size-2xl,24px);font-weight:var(--ha-font-weight-normal,400);overflow-wrap:anywhere}
+.modal .box{width:min(560px,100%);box-sizing:border-box}
+.modal h2{overflow-wrap:anywhere}
 .modal h3{margin:24px 0 4px;font-size:16px;font-weight:500}
 .modal .kv{margin:0 -16px}
 .modal .buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:24px;flex-wrap:wrap}
@@ -237,9 +220,10 @@ class RfRemotesPanel extends HTMLElement {
     this._data = null; // what api.py's "get" answers
     this._editing = null; // the button page that is open: {key, draft}
     this._learn = null; // what is being learned: {key, device, name, listening}
-    // On the window: an open list in a dialog's form closes first, and does not let the key get here.
-    this._escape = (e) => { if (e.key === "Escape" && !e.defaultPrevented) this._closeModal(); };
-    this._popDialog = () => this._dismissModal();
+    // Dialogs that Back closes, and an address for every page (tabs included), from ha-panel-kit.
+    this._dialogs = createDialogs({ root: this.shadowRoot, closeIcon: MDI.close, key: "rf", closeLabel: () => t("Close"), onDismiss: () => this._stopLearning() });
+    this._router = createRouter({ route: () => this._route, root: this.shadowRoot, defaultPrefix: "/rf-remotes", tabs: TABS.map(([path]) => path), dialogs: this._dialogs, key: "rf" });
+    this._router.captureTabs();
   }
 
   set hass(hass) {
@@ -256,7 +240,7 @@ class RfRemotesPanel extends HTMLElement {
     const changed = this._route?.path !== r?.path || this._route?.prefix !== r?.prefix;
     this._route = r;
     if (changed) {
-      if (this._modalEl) this._dismissModal();
+      this._dialogs.dismiss();
       this._showRoute();
     }
   }
@@ -291,19 +275,7 @@ class RfRemotesPanel extends HTMLElement {
 
   // ---------------------------------------------------------------- connection
   async _start() {
-    // HA's tab links replace the current entry. Intercept ordinary clicks before the tab bar does.
-    this.shadowRoot.addEventListener("click", (e) => {
-      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      const prefix = this._route?.prefix || "/rf-remotes";
-      const link = e.composedPath().find((n) => n?.tagName === "A" && n.getAttribute("href"));
-      const href = link?.getAttribute("href") || "";
-      const tab = href.startsWith(prefix + "/") ? href.slice(prefix.length + 1) : null;
-      if (!tab || !TABS.some(([name]) => name === tab)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (this._route?.path !== "/" + tab) this._navigate(tab);
-    }, true);
-    this.shadowRoot.append(el("style", { text: STYLE }));
+    this.shadowRoot.append(el("style", { text: KIT_STYLE + STYLE }));
     this._root = el("div", { style: "height:100%" });
     this.shadowRoot.append(this._root);
     try { await loadHaElements(); } catch (e) { console.warn("RF: could not preload Home Assistant's controls", e); }
@@ -312,11 +284,14 @@ class RfRemotesPanel extends HTMLElement {
     this._hass.connection.addEventListener("ready", () => { if (this.isConnected) this._connect(); });
     await this._connect();
   }
-  connectedCallback() { if (this._ready && !this._unsub) this._connect(); }
+  connectedCallback() {
+    this._dialogs.connect();
+    if (this._ready && !this._unsub) this._connect();
+  }
   disconnectedCallback() {
     clearTimeout(this._retry);
     this._disconnect();
-    this._dismissModal();
+    this._dialogs.disconnect();
   }
   _disconnect() { const unsub = this._unsub; this._unsub = null; unsub?.()?.catch?.(() => {}); }
   // Reads everything and follows the changes. Tries again until the integration answers.
@@ -356,7 +331,7 @@ class RfRemotesPanel extends HTMLElement {
     }
   }
   get _notSaved() { return t("Not saved: {error}", { error: "{error}" }); }
-  _toast(message) { this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message, duration: 5000 }, bubbles: true, composed: true })); }
+  _toast(message) { toast(this, message, 5000); }
 
   // What changed, told by the integration (api.py, _subscribe).
   _event({ what, data }) {
@@ -415,10 +390,10 @@ class RfRemotesPanel extends HTMLElement {
       : virtual ? [t("Add virtual device"), MDI.plus, () => this._editVirtual()]
       : this._tab === "remotes" ? [t("Learn button"), MDI.plus, () => this._learnDialog({})] : null;
     if (fab) {
-      const [label, path, onclick] = fab, attrs = { slot: "fab", class: "fab", onclick };
+      const [label, path, onclick] = fab, attrs = { slot: "fab", onclick };
       page.append(customElements.get("ha-fab")
-        ? el("ha-fab", { ...attrs, extended: true, ".label": label }, el("ha-svg-icon", { slot: "icon", ".path": path }))
-        : el("button", attrs, el("ha-svg-icon", { ".path": path }), label));
+        ? el("ha-fab", { ...attrs, class: "ha-fab", extended: true, ".label": label }, el("ha-svg-icon", { slot: "icon", ".path": path }))
+        : el("button", { ...attrs, class: "fab" }, el("ha-svg-icon", { ".path": path }), label));
     }
 
     this._statusBox = this._signalsBox = this._items = null; // set by the page that has them
@@ -455,32 +430,16 @@ class RfRemotesPanel extends HTMLElement {
     const s = this._data.status, number = (v) => v.split(".").reduce((n, x) => n * 1000 + (parseInt(x, 10) || 0), 0);
     return !!s.firmware && number(s.firmware) < number(s.firmware_latest);
   }
+  // Home Assistant puts the page back at the scroll position in the history entry. Back restores the list's own;
+  // an editor that is replaced by its list needs the copy it was opened with.
   _navigate(path, replace = false) {
-    const url = (this._route?.prefix || "/rf-remotes") + "/" + path;
-    const state = { ...history.state };
-    // Reuse a dialog's entry instead of racing an asynchronous back().
-    const dialog = this._modalEl && state.rfDialog;
-    if (this._modalEl) this._dismissModal();
-    delete state.rfDialog;
-    const editor = path.includes("/");
-    const fromList = editor && (replace ? state.rfFromList === this._route.path : !this._editing && path.startsWith(this._tab + "/"));
-    if (fromList) {
-      state.rfFromList = "/" + path;
-      if (!replace) state.rfListScroll = state.scrollPosition ?? 0;
-    } else {
-      delete state.rfFromList;
-      delete state.rfListScroll;
-    }
-    // Back restores the list entry's own scroll position. A replacement needs its saved copy.
-    if (!replace) state.scrollPosition = 0;
-    else if (!editor && this._route?.path?.split("/").some(Boolean)) state.scrollPosition = history.state?.rfListScroll ?? 0;
-    if (dialog) replace = true;
-    if (replace) history.replaceState(state, "", url);
-    else history.pushState(state, "", url);
-    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace } }));
+    const now = history.state, editor = path.includes("/"), state = {};
+    if (!replace) Object.assign(state, { scrollPosition: 0, rfListScroll: editor ? now?.scrollPosition ?? 0 : null });
+    else if (!editor && this._route?.path?.split("/").some(Boolean)) Object.assign(state, { scrollPosition: now?.rfListScroll ?? 0, rfListScroll: null });
+    this._router.navigate("/" + path, { replace, state });
   }
   _backToList() {
-    if (history.state?.rfFromList === this._route?.path && this._editing) history.back();
+    if (this._editing && this._router.ownsPage()) history.back();
     else this._navigate(this._tab, true);
   }
 
@@ -506,30 +465,11 @@ class RfRemotesPanel extends HTMLElement {
   _rows(rows) {
     return el("div", { class: "kv" }, rows.filter(Boolean).map(([label, ...value]) => el("div", { class: "row" }, el("span", { text: label }), el("span", { class: "value" }, value))));
   }
-  _modal(title, ...content) {
-    // All steps of one dialog (including learning and its result) share an entry.
-    const reuse = this._modalEl && history.state?.rfDialog;
-    this._dismissModal();
-    if (!reuse) history.pushState({ ...history.state, rfDialog: true }, "");
-    window.addEventListener("popstate", this._popDialog);
-    this._modalEl = el("div", { class: "modal" },
-      el("div", { class: "box", role: "dialog" }, el("div", { class: "top" }, el("h2", { text: title }), this._icon(MDI.close, t("Close"), () => this._closeModal())), ...content.filter(Boolean)));
-    this.shadowRoot.append(this._modalEl);
-    window.addEventListener("keydown", this._escape);
-  }
-  _closeModal(after) {
-    const back = this._modalEl && history.state?.rfDialog;
-    this._dismissModal();
-    if (!back) return after?.();
-    // A confirmation can delete the current page. Finish the pop before changing its URL.
-    if (after) window.addEventListener("popstate", () => after(), { once: true });
-    history.back();
-  }
-  _dismissModal() {
-    window.removeEventListener("popstate", this._popDialog);
-    window.removeEventListener("keydown", this._escape);
-    this._modalEl?.remove();
-    this._modalEl = null;
+  // All steps of one dialog (including learning and its result) share a history entry.
+  _modal(title, ...content) { this._dialogs.open(title, ...content); }
+  _closeModal(after) { this._dialogs.close(after); }
+  get _modalEl() { return this._dialogs.current; }
+  _stopLearning() {
     const listening = this._learn?.listening && this._data?.learning;
     this._learn = null;
     if (listening) this.ws("learn/stop").catch(() => {});
@@ -980,7 +920,19 @@ class RfRemotesPanel extends HTMLElement {
   _signalsPage() {
     this._signalsBox = el("div");
     this._drawSignals();
-    return [el("ha-card", {}, el("div", { class: "card-header" }, el("h2", { text: t("Signals") })), el("p", { class: "intro", text: t("What the radio received and sent, newest first.") }), this._signalsBox)];
+    return [el("ha-card", {}, el("div", { class: "card-header" }, el("h2", { text: t("Signals") }), el("ha-button", { size: "s", appearance: "plain", onclick: () => this._copyLog() }, t("Copy log"))), el("p", { class: "intro", text: t("What the radio received and sent, newest first.") }), this._signalsBox)];
+  }
+  // The list as text, to send to someone or keep: one line each, with the details.
+  _copyLog() {
+    const { signals, status } = this._data, two = (n) => String(n).padStart(2, "0");
+    if (!signals.length) { this._toast(t("Nothing to copy yet.")); return; }
+    const line = (s) => {
+      const d = new Date(s.time);
+      const when = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+      return [when, s.direction === "tx" ? "sent" : "received", s.key || (s.code ? "unknown" : "no code"), s.code, s.bits && `${s.bits} bits`, s.protocol && `protocol ${s.protocol}`,
+        s.pulses && `${s.pulses} pulses`, s.rssi && `${s.rssi} dBm`, s.count > 1 && `x${s.count}`].filter(Boolean).join("\t");
+    };
+    this._copy([`RF signals, newest first. Firmware ${status.firmware || "unknown"}.`, ...signals.map(line)].join("\n") + "\n");
   }
   _drawSignals() {
     if (!this._signalsBox || !this._data) return;
@@ -1020,8 +972,8 @@ class RfRemotesPanel extends HTMLElement {
     const settings = el("ha-card", {}, el("div", { class: "card-header" }, el("h2", { text: t("Settings") })));
     this._drawSettings(settings);
     return [this._statusBox, settings, el("ha-card", {}, el("div", { class: "card-header" }, el("h2", { text: t("Backup") })),
-      el("p", { class: "intro", text: t("All remotes, buttons and virtual devices in one file.") }),
-      el("div", { class: "actions" }, el("ha-button", { appearance: "filled", onclick: () => this._export() }, t("Export")), el("ha-button", { appearance: "plain", onclick: () => this._importDialog() }, t("Import…"))))];
+      el("p", { class: "intro", text: t("Buttons, virtual devices or everything, to keep or to use in another Home Assistant.") }),
+      el("div", { class: "actions" }, el("ha-button", { appearance: "filled", onclick: () => this._exportDialog() }, t("Export…")), el("ha-button", { appearance: "plain", onclick: () => this._importDialog() }, t("Import…"))))];
   }
   _drawStatus() {
     if (!this._statusBox || !this._data) return;
@@ -1061,29 +1013,47 @@ class RfRemotesPanel extends HTMLElement {
       el("p", { text: t("It takes about a minute. Nothing can be sent or received meanwhile. If it does not start, hold the BOOT button of the ESP32 for two seconds just after pressing Install.") }),
       el("div", { class: "buttons" }, this._cancel(), el("ha-button", { onclick: install }, t("Install"))));
   }
-  async _export() {
-    const r = await this._do(() => this.ws("export"));
-    if (!r) return;
-    const url = URL.createObjectURL(new Blob([r.content], { type: "application/json" }));
-    el("a", { href: url, download: "rf-remotes.json" }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  // What can be exported, also told by an import: [kind, name, what it has].
+  get _kinds() {
+    return [["complete", t("Everything"), t("The remotes with their buttons, and the virtual devices.")], ["buttons", t("Buttons"), t("The remotes with their buttons.")],
+      ["virtual", t("Virtual devices"), t("Only the virtual devices. To use them elsewhere, the buttons they press must be there too.")]];
   }
-  _importDialog() {
+  _exportDialog() {
+    let what = "complete";
+    const hint = el("p", { class: "hint", text: this._kinds[0][2] });
+    const read = async () => (await this._do(() => this.ws("export", { what })))?.content;
+    const copy = async () => {
+      const content = await read();
+      if (content) this._copy(content);
+    };
+    const save = async () => {
+      const name = what, content = await read();
+      if (!content) return;
+      saveFile(name === "complete" ? "rf-remotes.json" : `rf-${name}.json`, content);
+      this._closeModal();
+    };
+    this._modal(t("Export"), this._form([{ name: "what", label: t("What to export"), required: true, selector: { select: { mode: "list", options: this._kinds.map(([value, label]) => ({ value, label })) } } }],
+      { what }, (v) => { what = v.what || "complete"; hint.textContent = this._kinds.find(([kind]) => kind === what)[2]; }), hint,
+    el("div", { class: "buttons" }, this._cancel(), el("ha-button", { appearance: "plain", onclick: copy }, t("Copy")), el("ha-button", { onclick: save }, t("Save file"))));
+  }
+  async _copy(text) {
+    this._toast(await copyText(text, this.shadowRoot) ? t("Copied.") : t("The browser did not allow copying."));
+  }
+  _importDialog(data = { content: "", replace: false }) {
     const file = el("input", { type: "file", accept: ".json,application/json", style: "display:none" });
     const name = el("div", { class: "hint", style: "overflow-wrap:anywhere" });
     const form = this._form([
-      { name: "content", label: t("Or paste the backup here"), selector: { text: { multiline: true } } },
-      { name: "replace", label: t("Delete remotes and virtual devices missing from the backup"), selector: { boolean: {} } },
-    ], { content: "", replace: false });
-    const go = async () => {
+      { name: "content", label: t("Or paste the export here"), selector: { text: { multiline: true } } },
+      { name: "replace", label: t("Delete what is missing from the file"), helper: t("Only of the kinds that are in it: a file with buttons leaves the virtual devices alone."), selector: { boolean: {} } },
+    ], data);
+    const next = async () => {
       const { content, replace = false } = form.data;
-      if (!content?.trim()) { this._toast(t("Choose a file or paste a backup.")); return; }
-      const r = await this._do(() => this.ws("import", { content, replace }));
-      if (!r) return;
-      this._closeModal();
-      this._toast(t("{n} buttons imported.", { n: r.count }));
+      if (!content?.trim()) { this._toast(t("Choose a file or paste an export.")); return; }
+      const dialog = this._modalEl;
+      const preview = await this._do(() => this.ws("import/preview", { content, replace }));
+      if (preview && this._modalEl === dialog) this._importPreview({ content, replace }, preview);
     };
-    const submit = el("ha-button", { onclick: go }, t("Import"));
+    const submit = el("ha-button", { onclick: next }, t("Next"));
     file.addEventListener("change", async () => {
       const selected = file.files?.[0];
       if (!selected) return;
@@ -1095,20 +1065,31 @@ class RfRemotesPanel extends HTMLElement {
       name.textContent = selected.name;
       form.data = { ...form.data, content };
     });
-    this._modal(t("Import a backup"), el("p", { text: t("Matching buttons and virtual devices are replaced.") }), file,
+    this._modal(t("Import"), el("p", { text: t("What has the same name is replaced. Nothing changes until you confirm.") }), file,
       el("ha-button", { appearance: "plain", onclick: () => file.click() },
         el("ha-svg-icon", { slot: "start", ".path": MDI.sent }), t("Choose file…")),
       name, form, el("div", { class: "buttons" }, this._cancel(), submit));
   }
+  // What an import would do, before it does it.
+  _importPreview(values, preview) {
+    const go = async () => {
+      button.disabled = true;
+      const done = await this._do(() => this.ws("import", values));
+      button.disabled = false;
+      if (!done) return;
+      this._closeModal();
+      this._toast(t("Imported: {buttons} buttons and {virtual} virtual devices.", done));
+    };
+    const button = el("ha-button", { onclick: go }, t("Import"));
+    const parts = this._kinds.filter(([kind]) => preview[kind]).map(([kind, label]) => [label, preview[kind]]);
+    const deleted = parts.flatMap(([, p]) => p.deleted), missing = preview.virtual?.missing || [];
+    this._modal(t("Import this?"),
+      this._rows(parts.map(([label, p]) => [label, [p.new.length && t("{n} new", { n: p.new.length }), p.replaced.length && t("{n} replaced", { n: p.replaced.length }),
+        p.deleted.length && t("{n} deleted", { n: p.deleted.length })].filter(Boolean).join(" · ") || t("none")])),
+      deleted.length ? this._alert("warning", t("These are deleted: {names}. Automations that use them stop working.", { names: deleted.join(", ") })) : null,
+      missing.length ? this._alert("warning", t("These use buttons that are not here, to be chosen again afterwards: {names}.", { names: missing.join(", ") })) : null,
+      el("div", { class: "buttons" }, el("ha-button", { class: "left", appearance: "plain", onclick: () => this._importDialog(values) }, t("Back")), this._cancel(), button));
+  }
 }
 
-// Home Assistant may load the new module alongside the previous release.
-const version = new URL(import.meta.url).searchParams.get("v");
-const registered = customElements.get("rf-remotes-panel");
-if (!registered) {
-  RfRemotesPanel.rfVersion = version;
-  customElements.define("rf-remotes-panel", RfRemotesPanel);
-} else if (registered.rfVersion !== version && sessionStorage.getItem("rf-panel-reload") !== version) {
-  sessionStorage.setItem("rf-panel-reload", version);
-  location.reload();
-}
+defineOnce("rf-remotes-panel", RfRemotesPanel, "rf-panel-reload");

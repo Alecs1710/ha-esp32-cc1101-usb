@@ -7,15 +7,13 @@ buttons, codes.py decides which code a button sends, client.py talks to the ESP3
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import logging
 import os
 import pathlib
 
 import voluptuous as vol
 
-from homeassistant.components import frontend, panel_custom, persistent_notification
-from homeassistant.components.http import StaticPathConfig
+from homeassistant.components import frontend, persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
@@ -45,12 +43,14 @@ from .const import (
     DEFAULT_RX_MODE,
     DEFAULT_TX_POWER,
     DOMAIN,
+    EXPORTS,
     PANEL_ELEMENT,
     PANEL_URL_PATH,
     STATIC_URL,
 )
 from .flasher import get_default_firmware_path
 from .hub import RfHub
+from .panel_kit import async_register_panel
 from .texts import error, say
 
 _LOGGER = logging.getLogger(__name__)
@@ -131,23 +131,18 @@ async def _register_panel(hass: HomeAssistant) -> None:
     """The sidebar panel, shared by all transceivers."""
     if PANEL_URL_PATH in hass.data.get(frontend.DATA_PANELS, {}):
         return
-    script = FRONTEND / "rf-remotes-panel.js"
-    digest = await hass.async_add_executor_job(lambda: hashlib.sha256(script.read_bytes()).hexdigest()[:10])
-    if not hass.data.get(f"{DOMAIN}_static"):
-        hass.data[f"{DOMAIN}_static"] = True
-        await hass.http.async_register_static_paths([StaticPathConfig(STATIC_URL, str(FRONTEND), cache_headers=False)])
     integration = await async_get_integration(hass, DOMAIN)
-    await panel_custom.async_register_panel(
+    await async_register_panel(
         hass,
-        frontend_url_path=PANEL_URL_PATH,
-        webcomponent_name=PANEL_ELEMENT,
-        sidebar_title="RF",
-        sidebar_icon="mdi:remote",
-        module_url=f"{STATIC_URL}/rf-remotes-panel.js?v={digest}",
-        require_admin=True,
+        folder=FRONTEND,
+        static_url=STATIC_URL,
+        module="rf-remotes-panel.js",
+        url_path=PANEL_URL_PATH,
+        element=PANEL_ELEMENT,
+        title="RF",
+        icon="mdi:remote",
         config={"version": str(integration.version)},
-        # The page leaves room for a phone's notch itself. Older versions do not know this, and never add any.
-        **({"handle_safe_area": True} if hasattr(panel_custom, "CONF_HANDLE_SAFE_AREA") else {}),
+        handle_safe_area=True,
     )
 
 
@@ -210,6 +205,13 @@ def _register_services(hass: HomeAssistant) -> None:
     async def ping(call: ServiceCall) -> None:
         await _hub(hass, call).client.async_ping()
 
+    async def export(call: ServiceCall) -> dict[str, str]:
+        return {"content": _hub(hass, call).export(call.data["what"])}
+
+    async def get_signals(call: ServiceCall) -> dict[str, list]:
+        hub = _hub(hass, call)
+        return {"signals": [api.signal(hub, s) for s in reversed(hub.signals)][:call.data["limit"]]}
+
     async def flash_firmware(call: ServiceCall) -> None:
         hub = _hub(hass, call)
         path = call.data.get("file_path") or get_default_firmware_path()
@@ -228,6 +230,11 @@ def _register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(DOMAIN, "sync_virtual_device", virtual_services.sync, virtual_services.SYNC)
 
     entry_id = {vol.Optional("config_entry_id"): cv.string}
+    for name, handler, schema in (
+        ("export", export, {vol.Optional("what", default="complete"): vol.In(EXPORTS)}),
+        ("get_signals", get_signals, {vol.Optional("limit", default=100): vol.All(vol.Coerce(int), vol.Range(min=1, max=100))}),
+    ):
+        hass.services.async_register(DOMAIN, name, handler, vol.Schema({**schema, **entry_id}), supports_response=SupportsResponse.ONLY)
     repeats = {vol.Optional("repeats"): vol.All(vol.Coerce(int), vol.Range(min=1))}
     button = {vol.Required("name"): cv.string, vol.Optional("device"): cv.string}
     for name, handler, schema in (

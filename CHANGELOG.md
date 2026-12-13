@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.4.0
+
+- **Copy log** on the Signals tab copies the list as text, with the time, button, code and strength of each signal.
+- **Export** asks what to export: everything, the remotes with their buttons, or the virtual devices. Save it as a file or copy it.
+- **Import** first shows what would be new, replaced and deleted, and changes nothing until you confirm. Deleting what is missing only touches the kinds that are in the file, so importing buttons leaves the virtual devices alone.
+- New actions for automations: `export` and `get_signals`.
+- The panel is built on the same shared parts as the Companion integration. Dialogs also close with a click outside them.
+
 ## 4.3.0
 
 - **Virtual devices are set up the same way for every type.** Add the parts a device has (power, speed, direction, brightness, color temperature, effect…) and choose how the remote controls each one: a toggle, separate buttons, one button per level, up and down, a cycle in your own order, or a mix. Home Assistant uses the fewest presses.

@@ -124,3 +124,6 @@ FIRMWARE_VERSION = "4.0.0"
 PANEL_URL_PATH = "rf-remotes"
 PANEL_ELEMENT = "rf-remotes-panel"
 STATIC_URL = "/esp32_cc1101_usb_static"
+
+# What an export can be about: everything, the remotes with their buttons, or the virtual devices.
+EXPORTS = ("complete", "buttons", "virtual")
