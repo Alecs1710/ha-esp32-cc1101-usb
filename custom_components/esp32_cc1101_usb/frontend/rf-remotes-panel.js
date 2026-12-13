@@ -192,16 +192,8 @@ class RfRemotesPanel extends HTMLElement {
     this._data = null; // what api.py's "get" answers
     this._editing = null; // the button page that is open: {key, draft}
     this._learn = null; // what is being learned: {key, device, name, listening}
-    // Escape closes an open list in a dialog's form first, and the dialog only after. Whether a list was open is looked
-    // at before the list handles the key: older Home Assistant versions stop Escape even when their list is closed.
-    this._escapeSeen = (e) => {
-      const select = e.key === "Escape" && e.composedPath().find((n) => n && (typeof n.menuOpen === "boolean" || typeof n._opened === "boolean"));
-      this._listWasOpen = select ? !!(select.menuOpen || select._opened) : null;
-    };
-    this._escape = (e) => {
-      if (e.key !== "Escape") return;
-      if (this._listWasOpen === null ? !e.defaultPrevented : !this._listWasOpen) this._closeModal();
-    };
+    // On the window: an open list in a dialog's form closes first, and does not let the key get here.
+    this._escape = (e) => { if (e.key === "Escape" && !e.defaultPrevented) this._closeModal(); };
   }
 
   set hass(hass) {
@@ -406,12 +398,10 @@ class RfRemotesPanel extends HTMLElement {
     this._modalEl = el("div", { class: "modal" },
       el("div", { class: "box", role: "dialog" }, el("div", { class: "top" }, el("h2", { text: title }), this._icon(MDI.close, t("Close"), () => this._closeModal())), ...content.filter(Boolean)));
     this.shadowRoot.append(this._modalEl);
-    window.addEventListener("keydown", this._escapeSeen, true);
     window.addEventListener("keydown", this._escape);
   }
   // Closing the learn dialog also stops listening.
   _closeModal() {
-    window.removeEventListener("keydown", this._escapeSeen, true);
     window.removeEventListener("keydown", this._escape);
     this._modalEl?.remove();
     this._modalEl = null;
