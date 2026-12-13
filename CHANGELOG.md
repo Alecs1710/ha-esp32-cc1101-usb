@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.0.2
+
+Checked in a real browser, in the oldest (2025.2) and newest (2026.12) Home Assistant, on a computer and a phone.
+
+- The panel marks the open tab when it is opened from the sidebar.
+- The tabs stay in view while scrolling, and the panel fits phones with a notch.
+- A button's page opens at the top, and going back returns to the same place in the list.
+- Status labels are readable in the light theme, and the import dialog's file chooser is laid out properly.
+- Escape closes a dialog, or only the list open in it. In Home Assistant before 2026, after closing a list with Escape, close the dialog with ✕.
+- Added the MIT license.
+
 ## 4.0.1
 
 - **Fixed: 4.0.0 did not load in Home Assistant 2026.9 and later** ("not loaded", "Invalid config"). It needed a library that Home Assistant no longer includes.
