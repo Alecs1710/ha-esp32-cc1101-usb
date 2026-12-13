@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## 4.1.0
 
+Checked in the oldest (2025.2) and newest (2026.12) Home Assistant, with a simulated ESP32 and in a real browser.
+
+- Added virtual switches, lights, fans, covers and number sliders built from saved RF buttons. The new **Virtual devices** tab shows estimated state from Home Assistant and physical remotes, with **Sync** to correct it without transmitting.
+- Backups include virtual devices. Button renames update their mappings and deletions flag missing buttons.
 - **Back and Forward** in the browser move between the panel's pages (a button, a virtual device, the lists) and close an open dialog. A page can be bookmarked or reloaded.
 - Importing a backup uses Home Assistant's own button and text field: choose a file, or paste the backup.
 - A remote's device page no longer has a **Remove device** button, so it can't be deleted by accident. Delete remotes in the RF panel, which asks first.
-- Added virtual switches, lights, fans, covers and number sliders built from saved RF buttons. The new **Virtual devices** tab shows estimated state from Home Assistant and physical remotes, with **Sync** to correct it without transmitting.
-- Backups include virtual devices. Button renames update their mappings and deletions flag missing buttons.
 
 ## 4.0.2
 
