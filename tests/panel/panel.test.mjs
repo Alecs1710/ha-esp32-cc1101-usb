@@ -195,10 +195,45 @@ test("when the integration does not answer, the page says why", async () => {
   x.p.disconnectedCallback();
 });
 
+for (const [type, fields] of Object.entries({
+  switch: { power: { toggle: "Fan - Light" } },
+  fan: { level: { mode: "direct", buttons: ["Fan - Speed", "Fan - Old"] } },
+  light: { level: { mode: "steps", up: "Fan - Speed", down: "Fan - Old", steps: 3 } },
+  number: { min: -2, max: 8, unit: "°", level: { mode: "steps", up: "Fan - Speed", wrap: true, steps: 5 } },
+  cover: { open: "Fan - Speed", close: "Fan - Old", stop: "Fan - Light", travel_s: 20 },
+})) {
+  test("virtual " + type + " opens, syncs without sending and edits", async () => {
+    const config = { type, name: "Example", ...fields };
+    const v = { id: "example", name: config.name, type, config, state: {} };
+    const x = await open("virtual", { data: { ...overview(), virtual: [v] } });
+    assert.match(x.page(), /Example.*Unknown/);
+    await x.find("ha-button", "Sync").click();
+    assert.match(x.modal(), /actually/);
+    await x.find("ha-button", "Sync", x.p._modalEl).click();
+    assert.equal(x.last("virtual/set_state").virtual_id, v.id);
+    assert.equal(x.last("virtual/send"), undefined);
+    if (type === "switch") {
+      await x.find("ha-button", "On").click();
+      assert.equal(x.last("virtual/send").state.on, true);
+    }
+    await x.find("ha-icon-button", "Edit").click();
+    assert.match(x.page(), /Attach to remote.*Delay between presses/);
+    assert.ok(x.all().some((n) => n.tag === "optgroup" && n.attrs.label === "Fan"));
+    if (type === "fan") await x.find("ha-icon-button", "Move down").click();
+    await x.find("button", "Save").click();
+    assert.equal(x.last("virtual/save").replacing_id, v.id);
+    if (type === "fan") assert.equal(x.last("virtual/save").config.level.buttons[0], "Fan - Old");
+    x.push({ what: "virtual", data: [{ ...v, broken: true }] });
+    assert.match(x.page(), /Missing button/);
+    await x.find("button", "Add virtual device").click();
+    assert.match(x.page(), /Toggle/);
+  });
+}
+
 test("every text has its Spanish, with the same values in it", async () => {
   const table = Object.fromEntries([...SOURCE.slice(SOURCE.indexOf("const ES = {"), SOURCE.indexOf("let spanish")).matchAll(/"((?:[^"\\]|\\.)*)": "((?:[^"\\]|\\.)*)"/g)].map((m) => [m[1], m[2]]));
   const used = new Set([...SOURCE.matchAll(/\bt\("((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]));
-  for (const tab of ["Remotes", "Signals", "Radio"]) used.add(tab);
+  for (const tab of ["Remotes", "Virtual devices", "Signals", "Radio"]) used.add(tab);
   assert.deepEqual([...used].filter((x) => !table[x]), [], "without Spanish");
   assert.deepEqual(Object.keys(table).filter((x) => !used.has(x)), [], "no longer used");
   const values = (s) => (s.match(/\{\w+\}/g) || []).sort().join();

@@ -11,8 +11,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from . import virtual
 from .client import Esp32Cc1101Client
 from .const import CONF_PORT, DOMAIN
+from .virtual_entity import VirtualEntity, setup_virtual
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,6 +34,32 @@ async def async_setup_entry(
         Esp32MinRepeatsNumber(entry, client),
     ]
     async_add_entities(entities)
+    setup_virtual(hass, entry, async_add_entities, "number", VirtualNumber)
+
+
+class VirtualNumber(VirtualEntity, NumberEntity):
+    """Slider with one value per RF level."""
+
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(self, device):
+        super().__init__(device)
+        config = device.config
+        self._attr_native_min_value = config["min"]
+        self._attr_native_max_value = config["max"]
+        self._attr_native_unit_of_measurement = config.get("unit")
+        self._attr_native_step = (config["max"] - config["min"]) / (virtual.count(config) - 1)
+
+    @property
+    def native_value(self):
+        level = self.device.state.get("level")
+        if level:
+            return virtual.scaled(level, virtual.count(self.device.config), self.native_min_value, self.native_max_value)
+        return None
+
+    async def async_set_native_value(self, value):
+        level = virtual.index_for(value, virtual.count(self.device.config), self.native_min_value, self.native_max_value)
+        await self.device.send({"level": level})
 
 
 class Esp32TxPowerNumber(NumberEntity):

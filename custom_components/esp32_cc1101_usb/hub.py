@@ -24,11 +24,12 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
-from . import codes
+from . import codes, virtual
 from .client import Esp32Cc1101Client
 from .const import DOMAIN, LEARN_MIN_RSSI, RX_MODE_LEARN, STORAGE_KEY, STORAGE_VERSION
 from .flasher import flash_firmware_sync
 from .texts import error, say
+from .virtual_device import VirtualDevice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -56,12 +57,17 @@ class RfHub:
         self.sensor_entities: dict[str, Any] = {}  # by device slug
         self._listeners: list[Callable[[str], None]] = []
         self._signal_id = 0
+        self.virtual: dict[str, VirtualDevice] = {}
+        self.add_virtual: dict[str, Callable] = {}
+        self._sent: dict[str, float] = {}
 
     # ---------------------------------------------------------------- storage
 
     async def async_load(self) -> None:
         """Read the saved buttons, and repair those saved by versions before 4.0."""
         self.saved = await self.store.async_load() or {}
+        for ident, config in self.saved.get(virtual.KEY, {}).items():
+            self.virtual[ident] = VirtualDevice(self, ident, config)
         if self.saved.get(codes.FORMAT_KEY) == codes.FORMAT:
             return
         before = copy.deepcopy(self.saved)
@@ -85,6 +91,8 @@ class RfHub:
 
     async def async_close(self) -> None:
         """Home Assistant unloads the transceiver."""
+        for device in self.virtual.values():
+            device.close()
         await self.async_stop_learning()
         await self._save()
         await self.client.async_stop()
@@ -146,6 +154,9 @@ class RfHub:
         self._log("rx", frame, key)
         if not key:
             return
+        if self.signals[-1]["count"] == 1 and not virtual.echo(self._sent, key, time.monotonic()):
+            for device in self.virtual.values():
+                device.press(key, received=True)
         button = self.saved[key]
         if code in (button.get("codes") or ()) and button.get("last") != code:
             button["last"] = code  # Home Assistant continues after the remote's last press
@@ -198,7 +209,7 @@ class RfHub:
             if not button.get("raw"):
                 raise error(self.hass, "no_raw", name=key)
             frame = {"code": None, "bits": None, "raw": button["raw"]}
-            ok = await self.client.async_send_raw(button["raw"], repeats)
+            send = self.client.async_send_raw(button["raw"], repeats)
         else:
             own = codes.own_codes(button)
             code = codes.next_code(button) if code is None else code
@@ -210,7 +221,18 @@ class RfHub:
                 button["last"] = code
                 self.store.async_delay_save(lambda: self.saved, 10)
             frame = {"code": code, **{k: button.get(k) for k in ("bits", "protocol", "pulse_length", "inverted", "raw")}}
-            ok = await self._send_code(frame, repeats)
+            send = self._send_code(frame, repeats)
+        return await self._transmit(key, frame, send)
+
+    async def _transmit(self, key, frame, send):
+        # The receiver can report our signal before the send acknowledgement.
+        if key:
+            self._sent[key] = time.monotonic()
+        ok = await send
+        if key:
+            self._sent[key] = time.monotonic()
+            for device in self.virtual.values():
+                device.press(key, received=False)
         self._log("tx", frame, key)
         return ok
 
@@ -229,9 +251,10 @@ class RfHub:
     async def async_send_signal(self, signal_id: int) -> bool:
         """Send a received signal again, exactly as it was."""
         s = self.signal(signal_id)
-        ok = await (self._send_code(s) if s["code"] is not None else self.client.async_send_raw(s["raw"]))
-        self._log("tx", {k: s.get(k) for k in ("code", "bits", "protocol", "pulse_length", "inverted", "raw")}, s["key"])
-        return ok
+        send = self._send_code(s) if s["code"] is not None else self.client.async_send_raw(s["raw"])
+        frame = {k: s.get(k) for k in ("code", "bits", "protocol", "pulse_length", "inverted", "raw")}
+        key = codes.match_code(self.saved, s["code"], s["bits"]) if s["code"] is not None else codes.match_raw(self.saved, s["raw"])
+        return await self._transmit(key, frame, send)
 
     # ---------------------------------------------------------------- learning
 
@@ -400,6 +423,7 @@ class RfHub:
         if new != key:
             self.saved = {new if k == key else k: v for k, v in self.saved.items()}
             await self.async_add_device(device)
+            self._remap_virtual({key: new})
             await self._move_button(key, new)
         await self._save()
         self._buttons_changed()
@@ -409,6 +433,7 @@ class RfHub:
         """Delete a button and its entity."""
         self.button(key)
         del self.saved[key]
+        self._remap_virtual({key: None})
         entity = self.button_entities.pop(key, None)
         registry = er.async_get(self.hass)
         entity_id = registry.async_get_entity_id("button", DOMAIN, self.button_uid(key))
@@ -514,6 +539,7 @@ class RfHub:
                 button["device"] = new
                 moved[key] = f"{new} - {button['command']}"
         self.saved = {moved.get(k, k): v for k, v in self.saved.items()}
+        self._remap_virtual(moved, old, new)
         for key, new_key in moved.items():
             await self._move_button(key, new_key)
         await self._rename_entity(self.sensor_entities, codes.slug(old), "sensor", self.sensor_uid(old), self.sensor_uid(new))
@@ -530,17 +556,97 @@ class RfHub:
                 await self.async_delete_button(key)
         self.saved[codes.DEVICES_KEY] = [d for d in self.saved[codes.DEVICES_KEY] if d != name]
         self.sensor_entities.pop(codes.slug(name), None)
+        for ident, device in list(self.virtual.items()):
+            if device.config.get("device") == name:
+                config = device.config.copy()
+                del config["device"]
+                await self._install_virtual(ident, config)
         await self._save()
         if registry and (entry := self._registered(self.device_ident(name))):
             dr.async_get(self.hass).async_remove_device(entry.id)
         self._changed("buttons")
+
+    # ---------------------------------------------------------------- virtual devices
+
+    def virtual_device(self, ident):
+        if ident not in self.virtual:
+            raise error(self.hass, "virtual_invalid")
+        return self.virtual[ident]
+
+    def _remap_virtual(self, changes, old=None, new=None):
+        for key, new_key in changes.items():
+            sent = self._sent.pop(key, None)
+            if sent is not None and new_key:
+                self._sent[new_key] = sent
+        for device in self.virtual.values():
+            config = virtual.remap(device.config, changes)
+            if old and config.get("device") == old:
+                config["device"] = new
+            if config != device.config:
+                device.close()
+                device.config = self.saved[virtual.KEY][device.id] = config
+                device.update({} if device.broken else device.current())
+
+    async def _remove_virtual(self, device, keep_registry=False, remove_device=True):
+        device.close()
+        entity, device.entity = device.entity, None
+        if entity and entity.hass:
+            await entity.async_remove()
+        if not keep_registry:
+            registry = er.async_get(self.hass)
+            eid = registry.async_get_entity_id(device.config["type"], DOMAIN, device.uid)
+            if eid:
+                registry.async_remove(eid)
+            if remove_device and "device" not in device.config and (own := self._registered((DOMAIN, device.uid))):
+                dr.async_get(self.hass).async_remove_device(own.id)
+
+    async def _install_virtual(self, ident, config):
+        kind = config["type"]
+        device = self.virtual.get(ident)
+        if device:
+            same = device.config["type"] == kind
+            state = device.current()
+            await self._remove_virtual(device, keep_registry=same)
+            device.config = config
+            try:
+                device.state = virtual.checked(config, state) if same else {}
+            except ValueError:
+                device.state = {}
+        else:
+            device = self.virtual[ident] = VirtualDevice(self, ident, config)
+        self.saved.setdefault(virtual.KEY, {})[ident] = config
+        if kind in self.add_virtual:
+            self.add_virtual[kind](device)
+        self._changed("virtual")
+
+    async def async_save_virtual(self, config, replacing_id=None):
+        if not virtual.valid(config, codes.buttons(self.saved), self.devices()):
+            raise error(self.hass, "virtual_invalid")
+        config["name"] = config["name"].strip()
+        ident = replacing_id or codes.slug(config["name"])
+        if replacing_id is not None:
+            self.virtual_device(replacing_id)
+        if any(other.id != replacing_id and (other.id == ident or codes.slug(other.config["name"]) == codes.slug(config["name"]))
+               for other in self.virtual.values()):
+            raise error(self.hass, "virtual_exists")
+        await self._install_virtual(ident, config)
+        await self._save()
+        return ident
+
+    async def async_delete_virtual(self, ident, remove_device=True):
+        device = self.virtual_device(ident)
+        del self.virtual[ident], self.saved[virtual.KEY][ident]
+        await self._remove_virtual(device, remove_device=remove_device)
+        await self._save()
+        self._changed("virtual")
 
     # ---------------------------------------------------------------- export and import
 
     def export(self) -> str:
         """All devices and buttons, as a file to keep or import elsewhere."""
         return json.dumps(
-            {"version": 2, "exported_at": datetime.now().isoformat(timespec="seconds"), "devices": self.devices(), "buttons": codes.buttons(self.saved)},
+            {"version": 2, "exported_at": datetime.now().isoformat(timespec="seconds"), "devices": self.devices(),
+             "buttons": codes.buttons(self.saved), "virtual": self.saved.get(virtual.KEY, {})},
             indent=2,
             ensure_ascii=False,
         )
@@ -556,12 +662,20 @@ class RfHub:
             if data.get("version") == 2:
                 new[codes.FORMAT_KEY] = codes.FORMAT
             codes.upgrade(new)
+            imported = data.get("virtual", {}) if "buttons" in data else data.get(virtual.KEY, {})
+            if not isinstance(imported, dict):
+                raise ValueError
         except (ValueError, AttributeError, TypeError) as e:
             raise error(self.hass, "bad_import") from e
         usable = {k: v for k, v in codes.buttons(new).items() if codes.own_codes(v) or v.get("raw")}
-        if not usable:
+        if not usable and not imported:
             raise error(self.hass, "bad_import")
+        for ident, config in imported.items():
+            if not ident.strip() or not virtual.valid(config, usable, new[codes.DEVICES_KEY], allow_missing=True):
+                raise error(self.hass, "bad_import")
         if replace:
+            for ident in self.virtual.keys() - imported.keys():
+                await self.async_delete_virtual(ident)
             keep = {codes.slug(d) for d in new[codes.DEVICES_KEY]}, {codes.slug(k) for k in usable}
             for device in self.devices():
                 if codes.slug(device) not in keep[0]:
@@ -571,13 +685,20 @@ class RfHub:
                     await self.async_delete_button(key)
         for device in new[codes.DEVICES_KEY]:
             await self.async_add_device(device)
+        renamed = {}
         for key, button in usable.items():
             existing = next((k for k in codes.buttons(self.saved) if codes.slug(k) == codes.slug(key)), None)
             if existing:
                 button |= {k: self.saved[existing][k] for k in ("device", "command")}
+            renamed[key] = existing or key
             self.saved[existing or key] = button
             if not existing and self.add_button:
                 self.add_button(key)
+        for ident, config in imported.items():
+            config = virtual.remap(config, renamed)
+            if "device" in config:
+                config["device"] = self.device(config["device"])
+            await self._install_virtual(ident, config)
         await self._save()
         self._buttons_changed()
         return len(usable)

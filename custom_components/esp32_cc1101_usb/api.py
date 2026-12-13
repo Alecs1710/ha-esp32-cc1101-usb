@@ -98,6 +98,7 @@ async def _get(hub: RfHub, msg: dict[str, Any]) -> dict[str, Any]:
         "transceivers": [{"id": h.entry.entry_id, "name": h.entry.title} for h in hub.hass.data[DOMAIN].values()],
         "status": _status(hub),
         "devices": _devices(hub),
+        "virtual": [device.overview() for device in hub.virtual.values()],
         "signals": [_signal(hub, s) for s in reversed(hub.signals)],
         "learning": _learning(hub),
     }
@@ -164,6 +165,22 @@ async def _device_delete(hub: RfHub, msg: dict[str, Any]) -> None:
     await hub.async_delete_device(msg["device"])
 
 
+async def _virtual_save(hub, msg):
+    return {"id": await hub.async_save_virtual(msg["config"], msg.get("replacing_id"))}
+
+
+async def _virtual_delete(hub, msg):
+    await hub.async_delete_virtual(msg["virtual_id"])
+
+
+async def _virtual_sync(hub, msg):
+    await hub.virtual_device(msg["virtual_id"]).sync(msg["state"])
+
+
+async def _virtual_send(hub, msg):
+    await hub.virtual_device(msg["virtual_id"]).send(msg["state"])
+
+
 async def _export(hub: RfHub, msg: dict[str, Any]) -> dict[str, Any]:
     return {"content": hub.export()}
 
@@ -190,6 +207,10 @@ async def _radio_reset(hub: RfHub, msg: dict[str, Any]) -> None:
 
 _COMMANDS: dict[str, tuple[Callable[[RfHub, dict[str, Any]], Awaitable[Any]], dict[Any, Any]]] = {
     "get": (_get, {}),
+    "virtual/save": (_virtual_save, {vol.Required("config"): dict, vol.Optional("replacing_id"): str}),
+    "virtual/delete": (_virtual_delete, {vol.Required("virtual_id"): str}),
+    "virtual/set_state": (_virtual_sync, {vol.Required("virtual_id"): str, vol.Required("state"): dict}),
+    "virtual/send": (_virtual_send, {vol.Required("virtual_id"): str, vol.Required("state"): dict}),
     "send": (_send, {
         vol.Required("key"): str,
         vol.Optional("repeats"): vol.All(int, vol.Range(min=1, max=100)),
@@ -246,6 +267,8 @@ def _subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
         data = None
         if what == "signals" and hub.signals:
             data = _signal(hub, hub.signals[-1])
+        elif what == "virtual":
+            data = [device.overview() for device in hub.virtual.values()]
         elif what == "learning":
             data = _learning(hub)
         elif what == "status":

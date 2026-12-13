@@ -69,7 +69,7 @@ class Walk:
         missing = await page.evaluate("(all) => all.filter((x) => !customElements.get(x))", ELEMENTS)
         check("Home Assistant's elements are there", not missing, missing)
         tabs = page.locator("hass-tabs-subpage #tabbar ha-tab, hass-tabs-subpage #tabbar ha-tab-group-tab")
-        check("three tabs", await tabs.count() == 3 and all([await tabs.nth(i).is_visible() for i in range(3)]), await tabs.count())
+        check("four tabs", await tabs.count() == 4 and all([await tabs.nth(i).is_visible() for i in range(4)]), await tabs.count())
         check("the open one is marked", await tabs.first.evaluate("(e) => !!e.active"))
         await self.shot("remotes")
         self.esp.hear(0xA5170F3A3, bits=36, protocol=13, pulse=300)
@@ -145,7 +145,7 @@ class Walk:
 
     async def signals(self):
         page, modal = self.page, self.page.locator(".modal")
-        await self.tab(1)
+        await self.tab(2)
         await page.locator(".item").first.wait_for()
         code = 0xABC00 + self.n
         self.esp.hear(code, bits=24)
@@ -162,7 +162,7 @@ class Walk:
 
     async def radio(self):
         page, modal, options = self.page, self.page.locator(".modal"), self.hub.entry.options
-        await self.tab(2)
+        await self.tab(3)
         form = page.locator("ha-form")
         await form.wait_for()
         await self.filled("radio", form, [self.esp.ports[0], "433.92", "ASK", 10, options.get("repeats", 6), -75, 1, 650, None])

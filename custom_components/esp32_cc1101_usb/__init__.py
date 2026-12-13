@@ -56,7 +56,7 @@ from .texts import error, say
 _LOGGER = logging.getLogger(__name__)
 
 FRONTEND = pathlib.Path(__file__).parent / "frontend"
-PLATFORMS = ["remote", "sensor", "select", "number", "button", "update"]
+PLATFORMS = ["remote", "sensor", "select", "number", "button", "update", "switch", "light", "fan", "cover"]
 
 # The radio settings: option name -> (argument of the client's async_set_config, default)
 RADIO = {
@@ -114,6 +114,9 @@ async def async_remove_config_entry_device(hass: HomeAssistant, entry: ConfigEnt
     hub: RfHub | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
     if hub is None or (DOMAIN, entry.entry_id) in device.identifiers:
         return False
+    for ident, item in list(hub.virtual.items()):
+        if (DOMAIN, item.uid) in device.identifiers:
+            await hub.async_delete_virtual(ident, remove_device=False)
     for name in hub.devices():
         if hub.device_ident(name) in device.identifiers:
             await hub.async_delete_device(name, registry=False)
@@ -169,6 +172,8 @@ def _remove_old_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
     numbers = {f"esp32_cc1101_{n}_{eid}" for n in ("tx_power", "repeats", "sensitivity", "min_repeats")}
     for e in er.async_entries_for_config_entry(registry, eid):
         uid = e.unique_id
+        if uid.startswith(f"esp32_cc1101_virtual_{eid}_"):
+            continue
         if (
             (e.domain == "button" and uid != f"esp32_cc1101_repeat_{eid}" and not uid.startswith(f"esp32_cc1101_cmd_{eid}_"))
             or (e.domain == "number" and uid not in numbers)

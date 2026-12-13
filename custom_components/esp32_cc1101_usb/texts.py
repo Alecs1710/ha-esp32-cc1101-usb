@@ -6,6 +6,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 TEXTS = {
+    "virtual_invalid": ("Check the name, range and button mappings. Use a different saved button for each action.", "Comprueba el nombre, el intervalo y los botones. Usa un botón guardado distinto para cada acción."),
+    "virtual_exists": ("That virtual device already exists.", "Ese dispositivo virtual ya existe."),
+    "virtual_target": ("Cannot reach that state. Check the buttons or use Sync first.", "No se puede alcanzar ese estado. Comprueba los botones o usa Sincronizar primero."),
     "no_transceiver": ("No ESP32 CC1101 transceiver is set up.", "No hay ningún transceptor ESP32 CC1101 configurado."),
     "no_button": ("There is no saved button called '{name}'.", "No hay ningún botón guardado que se llame '{name}'."),
     "which_button": ("Several devices have a button called '{name}': {buttons}. Add the device.", "Varios dispositivos tienen un botón '{name}': {buttons}. Indica el dispositivo."),

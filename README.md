@@ -5,6 +5,7 @@ Learn the buttons of RF remotes (fans, lights, gates, plugs) and press them from
 It adds an **RF** panel to the sidebar:
 
 - **Remotes:** learn buttons, send them, rename, move or delete them. Press a button of a real remote and it lights up here.
+- **Virtual devices** turn saved buttons into switches, lights, fans, covers and number sliders.
 - **Signals:** what the radio received and sent. Send a signal again, or save it as a button.
 - **Radio:** status, settings, firmware updates, export and import.
 
@@ -25,6 +26,21 @@ Every learned button is also a `button` entity on a device of its remote, so it 
 Some remotes change their code on every press. That is why it asks for 5 presses: all the codes heard are saved and sent in turn. A button **only ever sends codes that were heard from that button**. Codes are never calculated, because on many remotes the "next" code is another button.
 
 If a button does something else than it should, open it and choose **Learn again**.
+
+## Virtual devices
+
+Open **RF → Virtual devices → Add virtual device**. Choose a name and type, then select the buttons you learned. You can attach the entity to an existing remote or give it its own device.
+
+- For a **switch**, map On and Off, Toggle, or a combination. Separate On and Off buttons take priority.
+- For a **fan** or **light**, add speeds or brightness levels in order from lowest to highest. Map a fan's speed-zero button to Off. Without Off or Toggle, the fan has no turn-off action.
+- For a **number**, set the minimum, maximum and optional unit. The first and last levels map to the endpoints, with equal spacing in between. Use at least two levels.
+- For a **cover**, map Open and Close. Add Stop and the full travel time in seconds to enable position control. Sync the position first or move to an endpoint. Without timing, Stop leaves the position unknown.
+
+For levels, choose **One button per level** or **Relative steps**. With relative steps, set the number of levels and the Up and Down buttons. For a single Next button, select **Cycle back to the first level** and use Next as Up. The default pause between presses is 600 ms. A new target cancels the remaining presses.
+
+**State is an estimate.** Home Assistant tracks the saved buttons it sends and the remote presses the ESP32 hears. A missed press can put the estimate out of step. Use **Sync** to enter the real state without sending a signal, especially before the first relative adjustment. Home Assistant restores the last estimate after a restart.
+
+Backups include the mappings. Renaming a button updates its mappings. If you delete one, open the device marked **Missing button** and repair the mapping.
 
 ## Hardware Pinout (ESP32-WROOM-32 to CC1101)
 

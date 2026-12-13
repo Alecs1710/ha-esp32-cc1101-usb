@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added virtual switches, lights, fans, covers and number sliders built from saved RF buttons. The new **Virtual devices** tab shows estimated state from Home Assistant and physical remotes, with **Sync** to correct it without transmitting.
+- Backups include virtual devices. Button renames update their mappings and deletions flag missing buttons.
+
 ## 4.0.1
 
 - **Fixed: 4.0.0 did not load in Home Assistant 2026.9 and later** ("not loaded", "Invalid config"). It needed a library that Home Assistant no longer includes.
