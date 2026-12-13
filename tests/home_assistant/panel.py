@@ -49,6 +49,10 @@ class Walk:
         ok = len(fields) == len(values) and all(f["height"] >= 30 and f["text"] and (v is None or str(v) in f["text"]) for f, v in zip(fields, values))
         check(f"{what}: the form shows its fields", ok, fields)
 
+    async def in_view(self, what, locator):
+        box = await locator.bounding_box()
+        check(what, box and 0 <= box["y"] < self.page.viewport_size["height"], box)
+
     async def choose(self, form, text):
         """Types another value in a list that allows it."""
         await form.locator("ha-selector-select").first.click()
@@ -82,6 +86,18 @@ class Walk:
         await page.locator(".fab").click()
         await self.filled("learning", modal.locator("ha-form"), [None, None])
         await self.shot("learn-names")
+        if self.page.viewport_size == DESKTOP:
+            await modal.locator("ha-selector-select").click()
+            await asyncio.sleep(0.6)
+            await page.keyboard.press("Escape")
+            await asyncio.sleep(0.6)
+            check("Escape closes an open list, not the dialog", await modal.is_visible())
+            await page.keyboard.press("Escape")
+            check("Escape closes the dialog", not await modal.is_visible())
+            await page.locator(".fab").click()
+            await page.keyboard.press("Escape")
+            check("also when nothing in it was touched", not await modal.is_visible())
+            await page.locator(".fab").click()
         await self.choose(modal, self.device)
         await modal.locator("ha-selector-text input").fill(self.name)
         await self.filled("learning", modal.locator("ha-form"), [self.device, self.name])
@@ -106,7 +122,8 @@ class Walk:
     async def button(self):
         page = self.page
         await page.locator("ha-card", has=page.get_by_role("heading", name=self.device)).locator(".item").click()
-        await self.filled("a button's page", page.locator("ha-form"), [self.name, self.device, None])
+        await self.filled("a button's page", page.locator("ha-form"), [self.name, self.device, None, None])
+        await self.in_view("it starts at the top", page.locator("ha-form"))
         await self.shot("button")
         await page.locator("ha-selector-text input").fill("Dim")
         await page.locator("ha-selector-number input").last.fill("4")
@@ -117,7 +134,8 @@ class Walk:
         await page.locator("ha-form").wait_for()
         await self.shot("button-one-code")
         await page.locator("hass-tabs-subpage ha-icon-button-arrow-prev").click()
-        await page.locator(".item").first.wait_for()
+        await asyncio.sleep(0.6)
+        await self.in_view("going back returns to its place in the list", page.locator(".item", has_text="0x5A3C4F43"))
 
     async def tab(self, n):
         await self.page.locator("hass-tabs-subpage #tabbar a").nth(n).click()
@@ -148,7 +166,14 @@ class Walk:
         await self.shot("radio")
         cards = page.locator("ha-card")
         await cards.last.scroll_into_view_if_needed()
+        await self.in_view("the tabs stay in view", page.locator("hass-tabs-subpage #tabbar"))
         await self.shot("radio-bottom")
+        if self.page.viewport_size == PHONE:  # one with a notch
+            for side, size in (("top", 47), ("bottom", 34)):
+                await page.evaluate("([side, size]) => document.documentElement.style.setProperty(`--app-safe-area-inset-${side}`, `${size}px`)", [side, size])
+            await self.shot("notch")
+            box = await page.locator("hass-tabs-subpage").bounding_box()
+            check("it fills the screen of a phone with a notch", (box["y"], box["height"]) == (0, PHONE["height"]), box)
         await form.locator("ha-selector").nth(4).locator("input").fill(str(11 + self.n))
         await cards.nth(1).locator(".actions ha-button").click()
         await self.until("the settings are saved", lambda: self.hub.entry.options.get("repeats") == 11 + self.n)
@@ -186,7 +211,6 @@ async def scenario(hass, esp):
                 except Exception:
                     check(f"{part.__name__} could be used", False, traceback.format_exc())
                     await page.screenshot(path=SHOTS / f"{look}-failed-{part.__name__}.png")
-                    print("DEBUG", await page.evaluate("""() => { const h = document.querySelector("home-assistant")?.hass || {}; return JSON.stringify(Object.fromEntries(Object.entries(h).map(([k, v]) => [k, v === null ? "null" : v === undefined ? "undefined" : typeof v === "object" ? Object.keys(v).length : String(v).slice(0, 30)]))); }"""))
                     break
             for e in errors:
                 print("  browser:", e)

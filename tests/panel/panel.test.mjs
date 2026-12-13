@@ -37,7 +37,7 @@ async function open(tab, { language = "en", data = overview(), answers = {} } = 
   let Panel;
   const calls = [], toasts = [];
   const sandbox = { console, setTimeout, clearTimeout, HTMLElement: Node, CustomEvent: class { constructor(type, o) { Object.assign(this, { type }, o); } },
-    document: { createElement: (x) => new Node(x) }, customElements: { get: () => class {}, define: (_, c) => { Panel = c; } }, history: { pushState() {} } };
+    document: { createElement: (x) => new Node(x) }, customElements: { get: () => class {}, define: (_, c) => { Panel = c; } }, history: { pushState() {}, replaceState() {} }, addEventListener() {}, removeEventListener() {} };
   sandbox.window = sandbox;
   sandbox.dispatchEvent = () => {};
   vm.runInNewContext(SOURCE, sandbox);

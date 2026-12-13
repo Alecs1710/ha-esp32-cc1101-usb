@@ -127,7 +127,7 @@ const chip = (text, kind = "") => el("span", { class: `chip ${kind}`, text });
 const fmtTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 const STYLE = `
-:host{display:block;height:100%;--c-surface:var(--ha-card-background,var(--card-background-color,#fff));--c-outline:var(--outline-color,var(--divider-color));--c-tint:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
+:host{display:block;height:100vh;height:100dvh;--c-surface:var(--ha-card-background,var(--card-background-color,#fff));--c-outline:var(--outline-color,var(--divider-color));--c-tint:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
 hass-tabs-subpage{height:100%}
 .toolbar-icons{display:flex;align-items:center}
 .content{max-width:1040px;margin:0 auto;padding:16px 16px 96px}
@@ -151,9 +151,9 @@ ha-alert{display:block;margin-bottom:16px}
 .item-sub{font-size:14px;line-height:20px;color:var(--secondary-text-color);display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .item-end{flex:none;display:flex;align-items:center}
 .chip{display:inline-flex;align-items:center;font-size:12px;font-weight:500;line-height:20px;padding:0 8px;border-radius:10px;background:var(--c-tint);color:var(--secondary-text-color);white-space:nowrap}
-.chip.ok{background:color-mix(in srgb,var(--success-color,#43a047) 15%,transparent);color:var(--success-color,#43a047)}
-.chip.warn{background:color-mix(in srgb,var(--warning-color,#ffa600) 18%,transparent);color:var(--warning-color,#ffa600)}
-.chip.bad{background:color-mix(in srgb,var(--error-color,#db4437) 15%,transparent);color:var(--error-color,#db4437)}
+.chip.ok{background:color-mix(in srgb,var(--success-color,#43a047) 15%,transparent);color:color-mix(in srgb,var(--success-color,#43a047) 55%,var(--primary-text-color))}
+.chip.warn{background:color-mix(in srgb,var(--warning-color,#ffa600) 18%,transparent);color:color-mix(in srgb,var(--warning-color,#ffa600) 55%,var(--primary-text-color))}
+.chip.bad{background:color-mix(in srgb,var(--error-color,#db4437) 15%,transparent);color:color-mix(in srgb,var(--error-color,#db4437) 55%,var(--primary-text-color))}
 .chip.code{font-family:var(--ha-font-family-code,monospace);font-weight:400}
 .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .fab{display:inline-flex;align-items:center;gap:12px;height:56px;padding:0 20px 0 16px;border:none;border-radius:16px;background:var(--primary-color);color:var(--text-primary-color,#fff);font:inherit;font-size:14px;font-weight:500;letter-spacing:.1px;cursor:pointer;box-shadow:0 3px 5px -1px rgba(0,0,0,.2),0 6px 10px rgba(0,0,0,.14)}
@@ -176,6 +176,7 @@ ha-alert{display:block;margin-bottom:16px}
 .modal .buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:24px;flex-wrap:wrap}
 .modal .buttons .left{margin-inline-end:auto}
 .modal ha-alert{margin:16px 0 0}
+.modal input[type=file]{display:block;width:100%;margin:16px 0;font:inherit;color:inherit}
 .presses{display:flex;gap:12px;justify-content:center;margin:24px 0 16px}
 .presses i{width:20px;height:20px;border-radius:50%;box-sizing:border-box;border:2px solid var(--c-outline)}
 .presses i.on{background:var(--primary-color);border-color:var(--primary-color)}
@@ -191,6 +192,8 @@ class RfRemotesPanel extends HTMLElement {
     this._data = null; // what api.py's "get" answers
     this._editing = null; // the button page that is open: {key, draft}
     this._learn = null; // what is being learned: {key, device, name, listening}
+    // On the window: an open list in a dialog's form closes first, and does not let the key get here.
+    this._escape = (e) => { if (e.key === "Escape" && !e.defaultPrevented) this._closeModal(); };
   }
 
   set hass(hass) {
@@ -206,7 +209,7 @@ class RfRemotesPanel extends HTMLElement {
   set route(r) {
     this._route = r;
     const tab = this._tabFromRoute();
-    if (this._ready && tab !== this._tab) { this._tab = tab; this._editing = null; this._render(); }
+    if (this._ready && tab !== this._tab) { this._tab = tab; this._editing = null; this._listScroll = 0; this._render(); }
   }
   _tabFromRoute() {
     const seg = (this._route?.path || "").split("/").filter(Boolean)[0];
@@ -309,10 +312,19 @@ class RfRemotesPanel extends HTMLElement {
     if (!this._ready) return;
     const prefix = this._route?.prefix || "/rf-remotes";
     const ed = this._editing;
+    // Home Assistant keeps how far a page was scrolled in the history. A button's page starts at the top, and closing it
+    // goes back to the same place in the list.
+    if (!!ed !== !!this._wasEditing) {
+      const scrollPosition = this._listScroll || 0;
+      this._listScroll = ed ? history.state?.scrollPosition : 0;
+      history.replaceState({ ...history.state, scrollPosition: ed ? 0 : scrollPosition }, "");
+      this._wasEditing = !!ed;
+    }
     // The route is made here: opened from the sidebar its path is empty, and no tab would be marked as open.
     const page = this._follow(el("hass-tabs-subpage", {
       ".hass": this._hass, ".narrow": !!this._narrow, ".route": { prefix, path: "/" + this._tab },
-      ".tabs": TABS.map(([path, name, iconPath]) => ({ path: `${prefix}/${path}`, name: t(name), iconPath })),
+      // A button's page has its name instead of the tabs.
+      ".tabs": ed ? [{ path: prefix, name: ed.key }] : TABS.map(([path, name, iconPath]) => ({ path: `${prefix}/${path}`, name: t(name), iconPath })),
       ".mainPage": !ed, ".backCallback": ed ? () => this._open(null) : undefined,
     }));
     if (ed) page.append(el("div", { slot: "toolbar-icon", class: "toolbar-icons" }, this._icon(MDI.delete, t("Delete"), () => this._deleteButton(ed.key))));
@@ -383,12 +395,14 @@ class RfRemotesPanel extends HTMLElement {
   }
   _modal(title, ...content) {
     this._closeModal();
-    this._modalEl = el("div", { class: "modal", onkeydown: (e) => { if (e.key === "Escape") this._closeModal(); } },
+    this._modalEl = el("div", { class: "modal" },
       el("div", { class: "box", role: "dialog" }, el("div", { class: "top" }, el("h2", { text: title }), this._icon(MDI.close, t("Close"), () => this._closeModal())), ...content.filter(Boolean)));
     this.shadowRoot.append(this._modalEl);
+    window.addEventListener("keydown", this._escape);
   }
   // Closing the learn dialog also stops listening.
   _closeModal() {
+    window.removeEventListener("keydown", this._escape);
     this._modalEl?.remove();
     this._modalEl = null;
     const listening = this._learn?.listening && this._data?.learning;
