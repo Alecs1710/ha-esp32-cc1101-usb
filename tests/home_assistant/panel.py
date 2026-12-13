@@ -84,7 +84,7 @@ class Walk:
     async def learn(self):
         page, modal = self.page, self.page.locator(".modal")
         self.device, self.name = f"Lamp {self.n}", "Bright"
-        await page.locator(".fab").click()
+        await page.locator(".fab, ha-fab").click()
         await self.filled("learning", modal.locator("ha-form"), [None, None])
         await self.shot("learn-names")
         # In older versions the list's field keeps every Escape for itself, even once the list is closed.
@@ -96,10 +96,10 @@ class Walk:
             check("Escape closes an open list, not the dialog", await modal.is_visible())
             await page.keyboard.press("Escape")
             check("Escape closes the dialog", not await modal.is_visible())
-            await page.locator(".fab").click()
+            await page.locator(".fab, ha-fab").click()
             await page.keyboard.press("Escape")
             check("also when nothing in it was touched", not await modal.is_visible())
-            await page.locator(".fab").click()
+            await page.locator(".fab, ha-fab").click()
         await self.choose(modal, self.device)
         await modal.locator("ha-selector-text input").fill(self.name)
         await self.filled("learning", modal.locator("ha-form"), [self.device, self.name])
@@ -129,7 +129,7 @@ class Walk:
         await self.shot("button")
         await page.locator("ha-selector-text input").fill("Dim")
         await page.locator("ha-selector-number input").last.fill("4")
-        await page.locator(".fab").click()
+        await page.locator(".fab, ha-fab").click()
         await self.until("its changes are saved", lambda: self.hub.saved.get(f"{self.device} - Dim", {}).get("repeats") == 4)
         await page.wait_for_url("**/remotes/button/*Dim")
         await page.locator("hass-tabs-subpage ha-icon-button-arrow-prev").click()
@@ -161,7 +161,7 @@ class Walk:
             check(f"{move.__name__} visits {tab}", page.url.endswith(f"/{tab}"), page.url)
         await page.go_back()
         await page.wait_for_url("**/rf-remotes/virtual")
-        await page.locator(".fab").click()
+        await page.locator(".fab, ha-fab").click()
         await page.wait_for_url("**/virtual/new")
         editor = page.locator(".virtual-form").first
         field = editor.locator("ha-selector-text input")
@@ -177,7 +177,7 @@ class Walk:
             await page.get_by_text(f"Desk › {command}", exact=True).filter(visible=True).last.click()
         await self.filled("virtual switch", power, ["Desk › On", "Desk › Off"])
         await self.shot("virtual-editor")
-        await page.locator(".fab").click()
+        await page.locator(".fab, ha-fab").click()
         await self.until("the switch is saved with both buttons", lambda: ident in self.hub.virtual
                          and self.hub.virtual[ident].config["features"][0]["control"] ==
                          [{"type": "set", "on": "Desk - On", "off": "Desk - Off"}])
