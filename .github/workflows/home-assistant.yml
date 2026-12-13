@@ -21,23 +21,38 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: Which Home Assistant
+        id: ha
+        run: |
+          if [ "${{ matrix.version }}" = newest ]; then
+            v=$(curl -sf https://pypi.org/pypi/homeassistant/json | python -c "import json, sys; print(json.load(sys.stdin)['info']['version'])")
+          else
+            v=$(python -c "import json; print(json.load(open('hacs.json'))['homeassistant'])")
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      # Installing Home Assistant and the panel test's packages takes most of a run: keep them until a new release.
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: ${{ runner.temp }}/ha
+          key: ha-${{ matrix.python }}-${{ steps.ha.outputs.version }}-${{ hashFiles('tests/home_assistant/requirements.py') }}-1
       - name: Install Home Assistant
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           python -m venv "$RUNNER_TEMP/ha"
-          [ "${{ matrix.version }}" = newest ] || pin="==$(python -c "import json; print(json.load(open('hacs.json'))['homeassistant'])")"
-          "$RUNNER_TEMP/ha/bin/pip" install -q "homeassistant$pin"
-          "$RUNNER_TEMP/ha/bin/pip" list | grep -i "^homeassistant "
+          . "$RUNNER_TEMP/ha/bin/activate"
+          pip install -q "homeassistant==${{ steps.ha.outputs.version }}"
+          # Without the packages of these built-in parts, no page of the oldest one loads.
+          python tests/home_assistant/requirements.py > "$RUNNER_TEMP/builtin.txt"
+          pip install -q playwright hassil home-assistant-intents -r "$RUNNER_TEMP/builtin.txt" -c "$(python -c "import homeassistant; print(homeassistant.__path__[0])")/package_constraints.txt"
       - name: Use the integration
         run: |
           . "$RUNNER_TEMP/ha/bin/activate"
+          pip list | grep -i "^homeassistant "
           python tests/home_assistant/run.py
       - name: Use the panel in Chrome
         run: |
           . "$RUNNER_TEMP/ha/bin/activate"
-          # Without the packages of these built-in parts, no page of the oldest one loads.
-          python tests/home_assistant/requirements.py > "$RUNNER_TEMP/builtin.txt"
-          cat "$RUNNER_TEMP/builtin.txt"
-          pip install -q playwright hassil home-assistant-intents -r "$RUNNER_TEMP/builtin.txt" -c "$(python -c "import homeassistant; print(homeassistant.__path__[0])")/package_constraints.txt"
           python tests/home_assistant/panel.py "$RUNNER_TEMP/screenshots"
       - uses: actions/upload-artifact@v4
         if: always()
