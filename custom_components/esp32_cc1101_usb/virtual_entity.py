@@ -42,7 +42,7 @@ class VirtualEntity(RestoreEntity):
 
     @property
     def extra_state_attributes(self):
-        return {"rf_estimate": {k: v for k, v in self.device.state.items() if k in ("on", "position", "level", "temp")}}
+        return {"rf_estimate": {k: v for k, v in self.device.state.items() if k not in ("moving", "at")}}
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -61,20 +61,14 @@ class VirtualEntity(RestoreEntity):
 class VirtualPower(VirtualEntity):
     @property
     def is_on(self):
-        return self.device.state.get("on")
+        return self.device.state.get("power")
 
     async def async_turn_on(self, **kwargs):
-        await self.device.send({"on": True})
+        await self.device.send({"power": True})
 
     async def async_turn_off(self, **kwargs):
-        await self.device.send({"on": False})
+        await self.device.send({"power": False})
 
     def output(self, maximum):
-        level = self.device.state.get("level")
+        level = self.device.state.get("brightness")
         return max(1, round(level * maximum / virtual.count(self.device.config))) if level else None
-
-    async def set_output(self, value, maximum):
-        if not value:
-            await self.async_turn_off()
-        else:
-            await self.device.send({"level": max(1, round(value * virtual.count(self.device.config) / maximum))})

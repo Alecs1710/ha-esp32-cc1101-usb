@@ -31,12 +31,20 @@ If a button does something else than it should, open it and choose **Learn again
 
 Open **RF → Virtual devices → Add virtual device**. Choose a name and type, then select the buttons you learned. You can attach the entity to an existing remote or give it its own device.
 
-- For a **switch**, map On and Off, Toggle, or a combination. Separate On and Off buttons take priority.
-- For a **fan** or **light**, add speeds or brightness levels in order from lowest to highest. Map a fan's speed-zero button to Off. Without Off or Toggle, the fan has no turn-off action.
-- For a **number**, set the minimum, maximum and optional unit. The first and last levels map to the endpoints, with equal spacing in between. Use at least two levels.
-- For a **cover**, map Open and Close. Add Stop and the full travel time in seconds to enable position control. Sync the position first or move to an endpoint. Without timing, Stop leaves the position unknown.
+Then add the parts the device has. Every part is set up the same way:
 
-For levels, choose **One button per level** or **Relative steps**. With relative steps, set the number of levels and the Up and Down buttons. For a single Next button, select **Cycle back to the first level** and use Next as Up. The default pause between presses is 600 ms. A new target cancels the remaining presses.
+| Part | For | Controlled by |
+|---|---|---|
+| Two states | power, fan direction, oscillation | one **Toggle** button, or a **separate button** for each state |
+| Levels | speed, brightness, color temperature, a number | **Direct** (a button per level; not every level needs one), **Relative steps** (Up and Down), **Cycle** (one button that goes through levels in your order), or any mix |
+| Options | fan preset, light effect | **Direct** (a button per option) or **Cycle** (one button that goes through them in order) |
+| Position | cover | Open and Close; add Stop and the full travel time to set any position |
+
+- Home Assistant uses the fewest presses that reach what you asked for.
+- **Ignore while off** is for buttons that do nothing while the device is off.
+- For **Relative steps**, count both ends: if 9 presses go from lowest to highest, that is 10 levels. With a single Next button, use it as Up and turn on **Cycle back to the first level**.
+- A light or fan without an Off or Toggle button can't be turned off.
+- The default pause between presses is 600 ms. A new target cancels the remaining presses.
 
 **State is an estimate.** Home Assistant tracks the saved buttons it sends and the remote presses the ESP32 hears. A missed press can put the estimate out of step. Use **Sync** to enter the real state without sending a signal, especially before the first relative adjustment. Home Assistant restores the last estimate after a restart.
 
@@ -44,15 +52,11 @@ Backups include the mappings. Renaming a button updates its mappings. If you del
 
 ### Color temperature
 
-For a virtual light, open **Color temperature** and choose the saved **Warmer** and **Colder** buttons, a **Cycle** button, or all three. Leave the buttons empty for a light without temperature control.
+Add **Color temperature** to a light. Level 1 is the warmest and the last level the coldest; set both limits in kelvin to match your light.
 
-Count both endpoints. If nine presses take the light from warmest to coldest, enter **10** levels. Level 1 defaults to 2700 K and level 10 to 6500 K. Adjust these limits to match your light. Use the Kelvin slider to change the temperature or **Sync** to correct the estimate without sending anything.
+For a button that goes cold, neutral, warm, add **Cycle** with the levels in that order, for example 10, 6, 1. Between two of them, the button goes to the next one in that direction.
 
-The default cycle goes from cold to neutral to warm and back to cold. For ten levels the presets are `10, 6, 1`. Enter a comma-separated list to change the order. Between presets, Cycle moves to the nearest warmer preset, wrapping to cold if there is none. With only Cycle mapped, the light uses the nearest available preset.
-
-Home Assistant chooses the shortest sequence of steps or cycles followed by steps. For example, going from cold to warm takes two Cycle presses instead of nine Warmer presses. **If the temperature is unknown**, the first Cycle press is assumed to select the first preset. Without Cycle, Home Assistant resets to the warm end by pressing Warmer once for each interval, then steps up to the target. For ten levels that reset takes nine presses. Sync first to avoid the reset.
-
-Physical temperature and relative brightness buttons have no effect while the light is estimated to be off. A Home Assistant request turns the light on first using the mapped power button or a direct brightness button.
+**If the temperature is unknown**, the first Cycle press is assumed to select the first level of the list. Use **Sync** if that is wrong.
 
 ### Services
 
@@ -75,8 +79,24 @@ Use these actions in automations, scripts or **Developer tools → Actions**. Ch
 ```
 
 - **`save_virtual_device`** returns `id` and `entity_id` when you request a response. To edit, include the existing entity ID as `virtual_device` and supply the full configuration. Optionally set `remote` to a learned remote's Home Assistant device ID. For relative levels, replace `levels` with `steps`, `up` and `down`, or use `up` with `wrap: true` and `steps` for a cycling button. The default `delay` is 600 ms.
+- **`features`** takes everything the editor can do, also direction, oscillation, presets and effects. It replaces the single fields (`on`, `off`, `levels`, `steps`…), which keep working:
+
+  ```yaml
+  features:
+    - role: power
+      control: [{ type: set, "off": button.patio_remote_off }]
+    - role: direction
+      control: [{ type: toggle, button: button.patio_remote_reverse }]
+    - role: speed
+      levels: 3
+      control:
+        - type: direct
+          buttons: { "1": button.patio_remote_speed_1, "2": button.patio_remote_speed_2, "3": button.patio_remote_speed_3 }
+  ```
+
+  Other controls: `{ type: steps, up, down, wrap }`, `{ type: cycle, button, values: [10, 6, 1] }`. Presets and effects also need `options`, a list of names.
 - For a light, add `warmer`, `colder` and/or `cycle` button entity IDs to `save_virtual_device`. Set `temperature_steps` independently of brightness, and optionally supply `cycle_presets` as a list such as `[10, 6, 1]`, `min_kelvin` and `max_kelvin`.
-- **`sync_virtual_device`** takes `entity_id` and one or more of `"on"`, `level`, `color_temp_kelvin` or `position`. Level 1 is the lowest setting, including for a number. Color temperature is rounded to the nearest level. Position is a percentage from 0 to 100. Sync sends no signal.
+- **`sync_virtual_device`** takes `entity_id` and `state` with a value for each part, for example `{ power: true, speed: 3, direction: reverse }`, or one or more of `"on"`, `level`, `color_temp_kelvin` or `position`. Level 1 is the lowest setting, including for a number. Color temperature is rounded to the nearest level. Position is a percentage from 0 to 100. Sync sends no signal.
 - **`delete_virtual_device`** takes `entity_id` and removes the virtual device and its entity. The saved RF buttons remain available.
 
 ## Hardware Pinout (ESP32-WROOM-32 to CC1101)

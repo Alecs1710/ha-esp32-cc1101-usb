@@ -473,7 +473,7 @@ async def virtual_devices(hass, esp, ws):
     await sync_light(False, 2700)
     await receive("Colder")
     check("Colder has no effect while off", state("light").state == "off"
-          and (await overview())[ids["light"]]["state"]["temp"] == 1, state("light"))
+          and (await overview())[ids["light"]]["state"]["color_temp"] == 1, state("light"))
     await sync_light(True, 6500)
     attrs = state("light").attributes
     check("the light reports the synced temperature and range", attrs.get("color_mode") == "color_temp"
@@ -481,7 +481,7 @@ async def virtual_devices(hass, esp, ws):
           and attrs.get("min_color_temp_kelvin") == 2700, attrs)
     # Receive before transmitting Cycle so this physical press is outside the echo window.
     await receive("Cycle")
-    check("the remote cycles from cold to neutral", (await overview())[ids["light"]]["state"]["temp"] == 6, state("light"))
+    check("the remote cycles from cold to neutral", (await overview())[ids["light"]]["state"]["color_temp"] == 6, state("light"))
     await sync_light(True, 6500)
     check("sync and physical presses send nothing", not esp.sent, esp.sent)
     await call("light", "turn_on", color_temp_kelvin=2700)
@@ -490,7 +490,7 @@ async def virtual_devices(hass, esp, ws):
     esp.sent.clear()
     await call("light", "turn_on", brightness=128, color_temp_kelvin=6500)
     check("one command changes both brightness and temperature", sent() == [codes["Brighter"], codes["Cycle"]]
-          and (await overview())[ids["light"]]["state"] == {"on": True, "level": 5, "temp": 10}, esp.sent)
+          and (await overview())[ids["light"]]["state"] == {"power": True, "brightness": 5, "color_temp": 10}, esp.sent)
 
     estimates = {kind: (entity_id(kind), state(kind).state, state(kind).attributes.get("rf_estimate")) for kind in ids}
     before = {s.entity_id for s in hass.states.async_all()}
@@ -517,6 +517,95 @@ async def virtual_devices(hass, esp, ws):
           == {k: v["config"] for k, v in restored.items()}, imported)
     for kind in ids:
         check(f"import adds the {kind} entity again", entity_id(kind) and state(kind) and state(kind).state != "unavailable", entity_id(kind))
+    await feature_devices(hass, esp, ws, codes)
+
+
+async def feature_devices(hass, esp, ws, codes):
+    """Start from the two 4.2 mappings, then edit the migrated entities in place."""
+    old = {
+        "legacy_fan": {"name": "Legacy fan", "type": "fan", "power": {"off": "Studio - Off"},
+                       "level": {"mode": "direct", "buttons": [f"Studio - {k}" for k in
+                                 ("Low", "Medium", "Spare", "Open", "Close", "Stop")]}},
+        "legacy_light": {"name": "Legacy light", "type": "light", "power": {"toggle": "Studio - Lamp"},
+                         "level": {"mode": "steps", "steps": 10, "up": "Studio - Brighter", "down": "Studio - Dimmer"},
+                         "temperature": {"steps": 10, "colder": "Studio - Colder", "warmer": "Studio - Warmer",
+                                         "cycle": "Studio - Cycle", "min_kelvin": 3000, "max_kelvin": 6000}},
+    }
+    hub = hass.data[DOMAIN][ENTRY]
+    hub.saved["__virtual__"].update(old)
+    await hub._save()
+    check("reload with old virtual devices", await hass.config_entries.async_reload(ENTRY))
+    await hass.async_block_till_done()
+    hub = hass.data[DOMAIN][ENTRY]
+    fan = hub.virtual["legacy_fan"].entity.entity_id
+    light = hub.virtual["legacy_light"].entity.entity_id
+    migrated = {key: hub.saved["__virtual__"][key] for key in old}
+    check("both legacy mappings migrated on load", all("features" in c and "level" not in c for c in migrated.values()))
+    backup = json.loads((await ws("rf/export"))["content"])
+    backup["virtual"] = old
+    await ws("rf/import", content=json.dumps(backup))
+    await hass.async_block_till_done()
+    check("old backup migrates identically", all(hub.virtual[k].config == c for k, c in migrated.items()))
+
+    async def call(entity, action, **data):
+        await hass.services.async_call(entity.split(".")[0], action, {"entity_id": entity, **data}, blocking=True)
+
+    async def sync(entity, **state):
+        await hass.services.async_call(DOMAIN, "sync_virtual_device", {"entity_id": entity, "state": state}, blocking=True)
+
+    def sent():
+        return [c.get("code") for c in esp.sent]
+
+    esp.sent.clear()
+    await call(fan, "set_percentage", percentage=100)
+    await call(fan, "turn_off")
+    check("six speeds plus off survive migration", sent() == [codes["Stop"], codes["Off"]], esp.sent)
+    await sync(light, power=True, color_temp=10, brightness=5)
+    esp.sent.clear()
+    await call(light, "turn_on", color_temp_kelvin=3000)
+    attrs = hass.states.get(light).attributes
+    check("migrated light keeps its range and default cycle", sent() == [codes["Cycle"]] * 2
+          and attrs.get("color_temp_kelvin") == 3000 and attrs.get("max_color_temp_kelvin") == 6000, attrs)
+
+    config = migrated["legacy_light"]
+    temp = next(f for f in config["features"] if f["role"] == "color_temp")
+    cycle = next(c for c in temp["control"] if c["type"] == "cycle")
+    cycle["values"] = [10, 4, 1]
+    await ws("rf/virtual/save", config=config, replacing_id="legacy_light")
+    await hass.async_block_till_done()
+    await sync(light, power=True, color_temp=10)
+    esp.sent.clear()
+    await call(light, "turn_on", color_temp_kelvin=4000)
+    check("the edited middle preset takes one press", sent() == [codes["Cycle"]]
+          and hass.states.get(light).attributes.get("color_temp_kelvin") == 4000, esp.sent)
+
+    studio = next(d for d in (await ws("rf/get"))["devices"] if d["name"] == "Studio")
+    b = {item["name"]: item["entity_id"] for item in studio["buttons"]}
+    features = [
+        {"role": "power", "control": [{"type": "set", "off": b["Off"]}]},
+        {"role": "direction", "control": [{"type": "toggle", "button": b["Toggle"]}]},
+        {"role": "oscillation", "control": [{"type": "toggle", "button": b["Open"]}]},
+        {"role": "preset", "options": ["Quiet", "Normal", "Breeze"], "control": [{"type": "cycle", "button": b["Cycle"]}]},
+        {"role": "speed", "levels": 6, "control": [{"type": "direct", "buttons": {"5": b["Spare"]}},
+                                                    {"type": "steps", "up": b["Up"], "down": b["Down"]}]},
+    ]
+    await hass.services.async_call(DOMAIN, "save_virtual_device", {
+        "type": "fan", "name": "Legacy fan", "virtual_device": fan, "features": features, "delay": 50,
+    }, blocking=True)
+    await hass.async_block_till_done()
+    await sync(fan, power=True, speed=1, direction="forward", preset="Breeze", oscillation=False)
+    esp.sent.clear()
+    for _ in range(2):
+        await call(fan, "set_direction", direction="reverse")
+    check("direction toggles exactly once", sent() == [codes["Toggle"]] and hass.states.get(fan).attributes.get("direction") == "reverse", esp.sent)
+    esp.sent.clear()
+    await call(fan, "oscillate", oscillating=True)
+    await call(fan, "set_preset_mode", preset_mode="Quiet")
+    check("oscillation and wrapping preset each take one press", sent() == [codes["Open"], codes["Cycle"]]
+          and hass.states.get(fan).attributes.get("preset_mode") == "Quiet", esp.sent)
+    esp.sent.clear()
+    await call(fan, "set_percentage", percentage=100)
+    check("a partial direct mapping and a step beat five steps", sent() == [codes["Spare"], codes["Up"]], esp.sent)
 
 
 async def virtual_services(hass, esp, ws):
@@ -542,8 +631,8 @@ async def virtual_services(hass, esp, ws):
     edited = await save(virtual_device=eid, name="Reading room fan", levels=levels[::-1], delay=250)
     config = next(v["config"] for v in (await ws("rf/get"))["virtual"] if v["id"] == response["id"])
     check("editing keeps the entity and changes its ordered buttons", edited == response and config["name"] == "Reading room fan"
-          and config["level"]["buttons"] == ["Studio - High", "Studio - Medium", "Studio - Low"]
-          and config["power"] == {"off": "Studio - Off"} and config["delay_ms"] == 250, (edited, config))
+          and config["features"][1]["control"][0]["buttons"] == {"1": "Studio - High", "2": "Studio - Medium", "3": "Studio - Low"}
+          and config["features"][0]["control"][0] == {"type": "set", "off": "Studio - Off"} and config["delay_ms"] == 250, (edited, config))
     await hass.services.async_call(DOMAIN, "sync_virtual_device", {"entity_id": eid, "on": True, "level": 3}, blocking=True)
     state = hass.states.get(eid)
     check("sync sets the fan to full speed without transmitting", state.state == "on"

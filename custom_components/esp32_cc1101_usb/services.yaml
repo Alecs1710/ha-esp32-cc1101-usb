@@ -359,6 +359,11 @@ save_virtual_device:
       description: "Attach the entity to this learned remote instead of its own device."
       selector:
         device: {filter: {integration: esp32_cc1101_usb}}
+    features:
+      name: "Features"
+      description: "List of features using button entity IDs. The individual mapping fields are deprecated."
+      selector:
+        object: {}
     "on":
       name: "On"
       description: "Saved button that turns the device on."
@@ -497,6 +502,11 @@ sync_virtual_device:
       required: true
       selector:
         entity: {filter: {domain: [switch, light, fan, cover, number], integration: esp32_cc1101_usb}}
+    state:
+      name: "State"
+      description: "Values by role. Use levels starting at 1 and percent for position. The individual state fields are deprecated."
+      selector:
+        object: {}
     "on":
       name: "Power"
       description: "Whether the switch, light or fan is on."

@@ -69,6 +69,10 @@
           "name": "Remote",
           "description": "Attach the entity to this learned remote instead of its own device."
         },
+        "features": {
+          "name": "Features",
+          "description": "List of features using button entity IDs. The individual mapping fields are deprecated."
+        },
         "on": {
           "name": "On",
           "description": "Saved button that turns the device on."
@@ -180,6 +184,10 @@
         "entity_id": {
           "name": "Virtual device",
           "description": "Virtual entity to synchronize."
+        },
+        "state": {
+          "name": "State",
+          "description": "Values by role. Use levels starting at 1 and percent for position. The individual state fields are deprecated."
         },
         "on": {
           "name": "Power",
