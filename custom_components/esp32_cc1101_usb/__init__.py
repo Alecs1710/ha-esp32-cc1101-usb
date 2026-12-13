@@ -157,6 +157,8 @@ async def _register_panel(hass: HomeAssistant) -> None:
         module_url=f"{STATIC_URL}/rf-remotes-panel.js?v={digest}",
         require_admin=True,
         config={"version": str(integration.version)},
+        # The page leaves room for a phone's notch itself. Older versions do not know this, and never add any.
+        **({"handle_safe_area": True} if hasattr(panel_custom, "CONF_HANDLE_SAFE_AREA") else {}),
     )
 
 

@@ -34,8 +34,8 @@ jobs:
       - name: Use the panel in Chrome
         run: |
           . "$RUNNER_TEMP/ha/bin/activate"
-          # hassil: the page of the oldest one does not load without it.
-          pip install -q playwright hassil -c "$(python -c "import homeassistant; print(homeassistant.__path__[0])")/package_constraints.txt"
+          # Without the last two, no page of the oldest one loads.
+          pip install -q playwright hassil home-assistant-intents -c "$(python -c "import homeassistant; print(homeassistant.__path__[0])")/package_constraints.txt"
           python tests/home_assistant/panel.py "$RUNNER_TEMP/screenshots"
       - uses: actions/upload-artifact@v4
         if: always()

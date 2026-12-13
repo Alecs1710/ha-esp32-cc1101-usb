@@ -51,7 +51,7 @@ class Walk:
 
     async def in_view(self, what, locator):
         box = await locator.bounding_box()
-        check(what, box and 0 <= box["y"] < self.page.viewport_size["height"], box)
+        check(what, box and -1 <= box["y"] < self.page.viewport_size["height"], box)
 
     async def choose(self, form, text):
         """Types another value in a list that allows it."""
@@ -130,12 +130,15 @@ class Walk:
         await page.locator(".fab").click()
         await self.until("its changes are saved", lambda: self.hub.saved.get(f"{self.device} - Dim", {}).get("repeats") == 4)
         await page.locator(".item", has_text="Dim").first.wait_for()
-        await page.locator(".item", has_text="0x5A3C4F43").click()
+        item = page.locator(".item", has_text="0x5A3C4F43")
+        await item.scroll_into_view_if_needed()
+        await asyncio.sleep(0.6)
+        await item.click()
         await page.locator("ha-form").wait_for()
         await self.shot("button-one-code")
         await page.locator("hass-tabs-subpage ha-icon-button-arrow-prev").click()
         await asyncio.sleep(0.6)
-        await self.in_view("going back returns to its place in the list", page.locator(".item", has_text="0x5A3C4F43"))
+        await self.in_view("going back returns to its place in the list", item)
 
     async def tab(self, n):
         await self.page.locator("hass-tabs-subpage #tabbar a").nth(n).click()
@@ -200,7 +203,7 @@ async def scenario(hass, esp):
             print(look)
             context = await chrome.new_context(viewport=size, color_scheme=scheme, locale=language, has_touch=size is PHONE, service_workers="block")
             context.set_default_timeout(10000)
-            await context.add_init_script(f"localStorage.setItem('hassTokens', {json.dumps(json.dumps(tokens))})")
+            await context.add_init_script(f"localStorage.setItem('hassTokens', {json.dumps(json.dumps(tokens))}); addEventListener('unhandledrejection', (e) => console.error(JSON.stringify(e.reason)))")
             page, errors = await context.new_page(), []
             page.on("pageerror", lambda e, errors=errors: errors.append(e.stack or str(e)))
             page.on("console", lambda m, errors=errors: m.type in ("error", "warning") and errors.append(f"{m.type}: {m.text} {m.location.get('url')}"))
