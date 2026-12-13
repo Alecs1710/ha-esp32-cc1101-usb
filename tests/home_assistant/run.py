@@ -1,0 +1,350 @@
+"""Starts a real Home Assistant as it is after updating from 3.8.7, with a simulated transceiver, and uses the
+integration the way a person does. Linux, with the homeassistant package installed: python tests/home_assistant/run.py
+
+Home Assistant installs what the integration needs, as it does for everybody. Run by .github/workflows/home-assistant.yml.
+"""
+
+import asyncio
+import json
+import logging
+import pathlib
+import shutil
+import sys
+import tempfile
+
+from esp32 import Esp32, changing, old_store
+
+from homeassistant import bootstrap
+from homeassistant.const import __version__
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.runner import RuntimeConfig
+
+DOMAIN = "esp32_cc1101_usb"
+ENTRY = "01TESTENTRY0000000000000000"
+INTEGRATION = pathlib.Path(__file__).parents[2] / "custom_components" / DOMAIN
+URL = "http://127.0.0.1:8129"
+
+failures = []
+log = []
+
+
+class Log(logging.Handler):
+    def emit(self, record):
+        log.append(record)
+
+
+def check(what, ok, detail=""):
+    print(("  ok   " if ok else "  FAIL ") + what + (f"  [{detail}]" if not ok else ""), flush=True)
+    if not ok:
+        failures.append(what)
+
+
+def write_config(config, port):
+    shutil.copytree(INTEGRATION, config / "custom_components" / DOMAIN, ignore=shutil.ignore_patterns("__pycache__"))
+    (config / "configuration.yaml").write_text("http:\n  server_port: 8129\n  server_host: 127.0.0.1\nfrontend:\nconfig:\n")
+    (config / ".storage").mkdir()
+
+    def store(key, data, version=1):
+        (config / ".storage" / key).write_text(json.dumps({"version": version, "minor_version": 1, "key": key, "data": data}))
+
+    store("onboarding", {"done": ["user", "core_config", "analytics", "integration"]}, 4)
+    store("core.config_entries", {"entries": [{
+        "entry_id": ENTRY, "version": 1, "domain": DOMAIN, "title": "ESP32 CC1101", "source": "user", "unique_id": port, "options": {},
+        "data": {"port": port, "baudrate": 460800, "frequency": 433.92, "modulation": "ASK/OOK", "bandwidth": 650.0, "tx_power": 10, "repeats": 6},
+    }]})
+    store(f"{DOMAIN}_codes_{ENTRY}", old_store())
+
+
+class Browser:
+    """Logged in like the frontend."""
+
+    def __init__(self, hass):
+        self.hass, self.n, self.events = hass, 0, []
+
+    async def open(self):
+        import aiohttp
+        user = await self.hass.auth.async_create_user("Test", group_ids=["system-admin"])
+        refresh = await self.hass.auth.async_create_refresh_token(user, client_id=URL + "/")
+        token = self.hass.auth.async_create_access_token(refresh)
+        self.session = aiohttp.ClientSession(headers={"Authorization": f"Bearer {token}"})
+        self.ws = await self.session.ws_connect(URL + "/api/websocket")
+        await self.ws.receive_json()
+        await self.ws.send_json({"type": "auth", "access_token": token})
+        assert (await self.ws.receive_json())["type"] == "auth_ok"
+        return self
+
+    async def __call__(self, command, **values):
+        """A websocket command; "rf/..." are the integration's."""
+        self.n += 1
+        me = self.n
+        await self.ws.send_json({"id": me, "type": command.replace("rf/", DOMAIN + "/", 1) if command.startswith("rf/") else command, **values})
+        while True:
+            m = await self.ws.receive_json(timeout=30)
+            if m["type"] == "event":
+                self.events.append(m["event"])
+            elif m["id"] == me:
+                if not m["success"]:
+                    raise HomeAssistantError(m["error"]["message"])
+                return m["result"]
+
+    async def http(self, method, path, data=None):
+        async with self.session.request(method, URL + path, json=data) as r:
+            return r.status, (await r.json() if r.content_type == "application/json" else await r.text())
+
+
+async def fails(coroutine):
+    try:
+        await coroutine
+    except HomeAssistantError as e:
+        return str(e)
+    return ""
+
+
+async def scenario(hass, esp):
+    entry = hass.config_entries.async_get_entry(ENTRY)
+    check("the integration is loaded", entry.state.value == "loaded", entry.state)
+    if failures:
+        return
+    hub = hass.data[DOMAIN][ENTRY]
+    entities, devices = er.async_get(hass), dr.async_get(hass)
+    sent = lambda: [c.get("code") for c in esp.sent]
+    state = lambda entity: (s := hass.states.get(entity)) and s.state
+
+    async def press(entity):
+        await hass.services.async_call("button", "press", {"entity_id": entity}, blocking=True)
+
+    async def hear(code, wait=0.15, **how):
+        esp.hear(code, **how)
+        await asyncio.sleep(wait)
+
+    print("what 3.8.7 broke is repaired")
+    codes = {k: v.get("code") for k, v in hub.saved.items() if isinstance(v, dict)}
+    check("changed codes are back to the ones they were learned with", (codes["Fan - Light"], codes["Desk - On"]) == (0x5A3C4F43, 0xA5170F3A3), codes)
+    check("the rest is unchanged", (codes["Fan - Power"], codes["Desk - Off"], codes["Gate - On"]) == (0x5A3C45D0, 0xA5170B6EE, 1234567), codes)
+    notes = hass.data.get("persistent_notification", {})
+    text = " ".join(n["message"] for n in notes.values())
+    check("a notification tells which were repaired and which to learn again", all(b in text for b in ("Fan - Light", "Desk - On", "Gate - Old")), text)
+    kept = await type(hub.store)(hass, 1, f"{DOMAIN}_codes_{ENTRY}_before_4").async_load()
+    check("the old file is kept", kept["Fan - Light"]["code"] == 0x5A3C4F16, kept)
+    states = {s.entity_id: s.state for s in hass.states.async_all()}
+    check("entities exist", {"button.fan_light", "button.desk_on", "button.blind_up", "sensor.fan_last_button_pressed"} <= set(states), sorted(states))
+    check("none is unavailable", "unavailable" not in states.values(), states)
+
+    print("sending")
+    for _ in range(8):
+        await press("button.desk_on")
+    check("pressing a button 8 times sends its own code 8 times", sent() == [0xA5170F3A3] * 8, sent())
+    esp.sent.clear()
+    for code in (0x5A3C4F16, 0x5A3C4F61, 0x5A3C45C1):
+        await hear(code)
+    check("a remote's other codes are recognised", (state("sensor.fan_last_button_pressed") or "").startswith("Power"), state("sensor.fan_last_button_pressed"))
+    for _ in range(3):
+        await press("button.fan_light")
+        await press("button.fan_power")
+    check("but do not change what is sent", sent() == [0x5A3C4F43, 0x5A3C45D0] * 3, sent())
+    check("with the button's own number of repeats", esp.sent[-1]["repeats"] == 8, esp.sent[-1])
+    esp.sent.clear()
+    await hass.services.async_call("remote", "send_command", {"entity_id": hass.states.async_entity_ids("remote")[0], "device": "Fan", "command": ["Light", "Power"]}, blocking=True)
+    check("remote.send_command", sent() == [0x5A3C4F43, 0x5A3C45D0], sent())
+    said = await fails(hass.services.async_call(DOMAIN, "send_command", {"name": "On"}, blocking=True))
+    check("a name two remotes have is refused, not guessed", "Desk - On" in said and "Gate - On" in said, said)
+    esp.sent.clear()
+    await hass.services.async_call(DOMAIN, "send_command", {"name": "On", "device": "Gate"}, blocking=True)
+    check("send_command with a device", sent() == [1234567], sent())
+    esp.sent.clear()
+    esp.damage = 1
+    await press("button.fan_light")
+    check("a command that arrived damaged is sent once more", sent() == [0x5A3C4F43], sent())
+    esp.damage = 2
+    said = await fails(press("button.fan_light"))
+    check("and is an error if it keeps arriving damaged", "damaged" in said, said)
+    esp.sent.clear()
+    await press("button.blind_up")
+    check("a recording starts with the carrier on", (esp.sent[0]["pulses"][0], esp.sent[0]["gap"], max(esp.sent[0]["pulses"])) == (500, 9000, 1500), esp.sent)
+    await hass.services.async_call(DOMAIN, "send_raw", {"code": "350,1050,350,1050,1050,350"}, blocking=True)
+    check("send_raw sends what was written", esp.sent[-1]["pulses"] == [350, 1050, 350, 1050, 1050, 350], esp.sent[-1])
+
+    print("the panel")
+    ws = await Browser(hass).open()
+    panel = next((p for p in (await ws("get_panels")).values() if p["url_path"] == "rf-remotes"), None)
+    check("it is in the sidebar", panel and panel["title"], panel)
+    status, script = await ws.http("GET", panel["config"]["_panel_custom"]["module_url"])
+    check("its script is served", status == 200 and "rf-remotes-panel" in script, status)
+    data = await ws("rf/get")
+    check("overview", [d["name"] for d in data["devices"]] == ["Blind", "Desk", "Empty", "Fan", "Gate"] and data["status"]["connected"] and data["status"]["firmware"] == "3.8.7", data)
+    buttons = {b["key"]: b for d in data["devices"] for b in d["buttons"]}
+    light = buttons["Fan - Light"]
+    check("a button in it", light["codes"] == ["0x5A3C4F43"] and light["entity_id"] == "button.fan_light" and not light["unsure"], light)
+    check("one that could not be checked is marked", buttons["Gate - Old"]["unsure"], buttons)
+    await ws("rf/subscribe")
+    await hear(0xA5170F3A3, bits=36, protocol=13, pulse=300)
+    await hear(0xABCDE, bits=24)
+    signals = (await ws("rf/get"))["signals"]
+    check("signals are listed with their button", [s["key"] for s in signals[:2]] == [None, "Desk - On"], signals[:2])
+    check("and pushed", any(e["what"] == "signals" and e["data"]["key"] == "Desk - On" for e in ws.events), ws.events)
+
+    print("learning")
+    speed = [changing(n, 0x5A3C77, 5) for n in range(8)]
+    await ws("rf/learn/start")
+    await asyncio.sleep(0.15)
+    check("the radio is in learn mode", (esp.config["rx_mode"], esp.config["min_rssi"]) == (2, -60), esp.config)
+    said = await fails(ws("rf/learn/save", device="Fan", name="Speed"))
+    check("nothing heard, nothing saved", "no signal" in said, said)
+    for code in speed[:5]:
+        for _ in range(4):
+            await hear(code, 0.1)
+        await asyncio.sleep(0.6)
+    learning = (await ws("rf/get"))["learning"]
+    check("5 presses of a remote that changes its code", learning["ok"] and learning["presses"] == 5 and learning["rolling"] and len(learning["codes"]) == 5, learning)
+    r = await ws("rf/learn/save", device="fan", name="Speed")
+    check("saved under the device as it was spelled", r["key"] == "Fan - Speed", r)
+    await hass.async_block_till_done()
+    await asyncio.sleep(0.15)
+    check("the radio is back as it was", (esp.config["rx_mode"], esp.config["min_rssi"]) == (1, -75), esp.config)
+    esp.sent.clear()
+    for _ in range(7):
+        await press("button.fan_speed")
+    check("it only sends the codes heard, in turn", set(sent()) == set(speed[:5]) and all(a != b for a, b in zip(sent(), sent()[1:])), sent())
+    await hear(speed[6])
+    s = (await ws("rf/get"))["signals"][0]
+    check("another code of it is recognised, but not added", s["key"] == "Fan - Speed" and speed[6] not in hub.saved["Fan - Speed"]["codes"], s)
+    await ws("rf/learn/start", key="Gate - Old")
+    for _ in range(4):
+        for _ in range(3):
+            await hear(0x6A3C4F43, 0.1)
+        await asyncio.sleep(0.6)
+    await ws("rf/learn/save")
+    check("learning again clears the doubt", not hub.saved["Gate - Old"].get("unsure") and hub.saved["Gate - Old"]["type"] == "code", hub.saved["Gate - Old"])
+    await ws("rf/learn/start")
+    for code in (0xA5170F3A3, 0xA5170B6EE) * 4:
+        await hear(code, 0.6, bits=36)
+    learning = (await ws("rf/get"))["learning"]
+    check("two different buttons are refused", not learning["ok"] and learning["why"], learning)
+    await ws("rf/learn/stop")
+
+    print("changing buttons and devices")
+    old = entities.async_get("button.fan_light")
+    r = await ws("rf/button/edit", key="Fan - Light", name="Lamp", device="Ceiling", repeats=3, send_mode="code")
+    await hass.async_block_till_done()
+    new = entities.async_get("button.fan_light")
+    check("a renamed and moved button keeps its entity", r["key"] == "Ceiling - Lamp" and new and new.id == old.id and state("button.fan_light") not in (None, "unavailable"), (r, new))
+    esp.sent.clear()
+    await press("button.fan_light")
+    check("and sends the same code, 3 times", sent() == [0x5A3C4F43] and esp.sent[0]["repeats"] == 3, esp.sent)
+    await ws("rf/button/edit", key="Ceiling - Lamp", repeats=None)
+    await press("button.fan_light")
+    check("without a number of its own: the radio's", esp.sent[-1]["repeats"] == 6, esp.sent[-1])
+    said = await fails(ws("rf/button/edit", key="Ceiling - Lamp", device="Gate", name="on"))
+    check("a name in use is refused", "already exists" in said, said)
+    await ws("rf/device/rename", device="Desk", name="Office")
+    await hass.async_block_till_done()
+    check("a renamed device keeps its entities", all(state(e) not in (None, "unavailable") for e in ("button.desk_on", "sensor.desk_last_button_pressed")), hass.states.async_all())
+    names = {d.name for d in devices.devices.values()}
+    check("and there is one device of it", "Office" in names and "Desk" not in names, names)
+    await hear(0xA5170F3A3, bits=36)
+    check("its sensor still follows it", state("sensor.desk_last_button_pressed").startswith("On"), state("sensor.desk_last_button_pressed"))
+    await ws("rf/button/delete", key="Gate - On")
+    await hass.async_block_till_done()
+    check("deleting a button leaves the one with that name of another remote", entities.async_get("button.gate_on") is None and entities.async_get("button.desk_on") and "Office - On" in hub.saved, list(hub.saved))
+    entities.async_remove("button.gate_old")
+    await hass.async_block_till_done()
+    check("deleting the entity in Home Assistant deletes the button", "Gate - Old" not in hub.saved, list(hub.saved))
+    device = next(d for d in devices.devices.values() if hub.device_ident("Gate") in d.identifiers)
+    await ws("config/device_registry/remove_config_entry", config_entry_id=ENTRY, device_id=device.id)
+    await hass.async_block_till_done()
+    check("deleting the device in Home Assistant deletes the remote", "Gate" not in hub.devices(), hub.devices())
+
+    print("signals and backup")
+    for _ in range(3):
+        await hear(0xABCDEF, 0.05, bits=24)
+    await asyncio.sleep(0.15)
+    s = (await ws("rf/get"))["signals"][0]
+    check("a held button is one signal, counted", s["count"] == 3, s)
+    await ws("rf/signal/save", signal=s["id"], device="Door", name="Bell")
+    await hass.async_block_till_done()
+    esp.sent.clear()
+    await press("button.door_bell")
+    await ws("rf/signal/send", signal=s["id"])
+    check("saved as a button, and sent again", sent() == [0xABCDEF] * 2, sent())
+    export = (await ws("rf/export"))["content"]
+    await ws("rf/import", content=export, replace=True)
+    await hass.async_block_till_done()
+    check("export and import give the same", json.loads((await ws("rf/export"))["content"])["buttons"] == json.loads(export)["buttons"])
+    check("with working entities", all(state(e) not in (None, "unavailable") for e in ("button.door_bell", "button.blind_up")), hass.states.async_all("button"))
+    said = await fails(ws("rf/import", content="{}"))
+    check("something else is refused", "not an export" in said, said)
+
+    print("settings")
+    form = (await ws("rf/radio/get"))["schema"]
+    settings = {f["name"]: f["default"] for f in form}
+    check("the panel's form", set(settings) == {"port", "frequency", "modulation", "tx_power", "repeats", "min_rssi", "min_repeats", "bandwidth", "rx_mode"} and all(f["selector"] for f in form), form)
+    await ws("rf/radio/set", settings={**settings, "tx_power": 5, "min_rssi": -80, "repeats": 9})
+    await hass.async_block_till_done()
+    await asyncio.sleep(0.2)
+    check("saved, and sent to the radio", (esp.config["pa"], esp.config["min_rssi"], entry.options["repeats"], hub.client.repeats) == (5, -80, 9, 9), (esp.config, dict(entry.options)))
+    status, flow = await ws.http("POST", "/api/config/config_entries/options/flow", {"handler": ENTRY})
+    check("Configure shows the same form", status == 200 and [f["name"] for f in flow["data_schema"]] == [f["name"] for f in form], flow)
+    settings = {f["name"]: f["default"] for f in flow["data_schema"]}
+    status, done = await ws.http("POST", f"/api/config/config_entries/options/flow/{flow['flow_id']}", {**settings, "port": esp.ports[1]})
+    await hass.async_block_till_done()
+    await asyncio.sleep(0.6)
+    check("another port is used at once", done["type"] == "create_entry" and hub.client.port == esp.ports[1] and hub.client.connected, (done, hub.client.port))
+    esp.sent.clear()
+    await press("button.desk_on")
+    check("and sends", sent() == [0xA5170F3A3], sent())
+    await ws("rf/radio/reset")
+
+    print("adding another, and reloading")
+    status, flow = await ws.http("POST", "/api/config/config_entries/flow", {"handler": DOMAIN})
+    check("the form to add one by hand opens", status == 200 and flow["type"] == "form" and len(flow["data_schema"]) == 4, flow)
+    from homeassistant.helpers.service_info.usb import UsbServiceInfo
+    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "usb"}, data=UsbServiceInfo(device=esp.ports[2], vid="10C4", pid="EA60", serial_number="1", manufacturer="x", description="CP2102"))
+    status, flow = await ws.http("GET", f"/api/config/config_entries/flow/{flow['flow_id']}")
+    check("one is found on USB", status == 200 and flow["step_id"] == "discovery_confirm", flow)
+    status, done = await ws.http("POST", f"/api/config/config_entries/flow/{flow['flow_id']}", {f["name"]: f["default"] for f in flow["data_schema"]})
+    await hass.async_block_till_done()
+    await asyncio.sleep(0.5)
+    check("and can be added", done["type"] == "create_entry" and len(hass.data[DOMAIN]) == 2, done)
+    second = next(e for e in hass.data[DOMAIN] if e != ENTRY)
+    r = await ws("rf/get", entry_id=second)
+    check("with its own remotes", r["devices"] == [] and len(r["transceivers"]) == 2, r)
+    await hass.config_entries.async_remove(second)
+    check("and removed again", list(hass.data[DOMAIN]) == [ENTRY], list(hass.data[DOMAIN]))
+    before = {s.entity_id for s in hass.states.async_all()}
+    check("reload", await hass.config_entries.async_reload(ENTRY))
+    await hass.async_block_till_done()
+    after = {s.entity_id for s in hass.states.async_all()}
+    check("with the same entities", after == before, after ^ before)
+    await ws("rf/get")
+    check("the panel was told", any(e["what"] == "closed" for e in ws.events), ws.events)
+    await ws.session.close()
+
+
+async def main():
+    logging.basicConfig(level=logging.WARNING)
+    logging.getLogger().addHandler(Log())
+    esp = Esp32()
+    task = asyncio.create_task(esp.run())
+    with tempfile.TemporaryDirectory() as config:
+        write_config(pathlib.Path(config), esp.ports[0])
+        hass = await bootstrap.async_setup_hass(RuntimeConfig(config_dir=config))
+        assert hass, "Home Assistant did not start"
+        print("Home Assistant", __version__)
+        await hass.async_start()
+        await hass.async_block_till_done()
+        try:
+            await scenario(hass, esp)
+        finally:
+            await hass.async_stop(force=True)
+            task.cancel()
+    # Home Assistant tells here when the integration uses something that is going to be removed.
+    complaints = {r.getMessage() for r in log if DOMAIN in r.getMessage() and "has not been tested" not in r.getMessage()}
+    complaints |= {f"{r.name}: {r.getMessage()}" for r in log if r.name.startswith("custom_components.") and r.levelno >= logging.ERROR}
+    check("Home Assistant has no complaints about it", not complaints, "\n".join(sorted(complaints)))
+    print(f"\n{len(failures)} failed: {failures}" if failures else "\nAll OK")
+    sys.exit(bool(failures))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
