@@ -652,52 +652,96 @@ class RfHub:
 
     # ---------------------------------------------------------------- export and import
 
-    def export(self) -> str:
-        """All devices and buttons, as a file to keep or import elsewhere."""
-        return json.dumps(
-            {"version": 2, "exported_at": datetime.now().isoformat(timespec="seconds"), "devices": self.devices(),
-             "buttons": codes.buttons(self.saved), "virtual": self.saved.get(virtual.KEY, {})},
-            indent=2,
-            ensure_ascii=False,
-        )
+    def export(self, what: str = "complete") -> str:
+        """A file to keep or import elsewhere: the remotes with their buttons, the virtual devices, or both."""
+        data: dict[str, Any] = {"version": 2, "exported_at": datetime.now().isoformat(timespec="seconds")}
+        if what != "virtual":
+            data |= {"devices": self.devices(), "buttons": codes.buttons(self.saved)}
+        if what != "buttons":
+            data["virtual"] = self.saved.get(virtual.KEY, {})
+        return json.dumps(data, indent=2, ensure_ascii=False)
 
-    async def async_import(self, text: str, replace: bool = False) -> int:
-        """Add the buttons of an export; those with the same name are replaced, and their entities stay. Returns how
-        many. With replace, everything that is not in the export is deleted."""
+    def _read_export(self, text: str) -> tuple[dict[str, Any] | None, list[str], dict[str, Any] | None]:
+        """The buttons, remotes and virtual devices of an export. Buttons or virtual devices are None if the file is
+        not about them, which is not the same as having none."""
         try:
             data = json.loads(text)
-            found = data.get("buttons", {k: v for k, v in data.items() if not k.startswith("__")})
+            ours = "buttons" in data or data.get("version") == 2
+            about = "buttons" in data if ours else True
+            found = data.get("buttons", {}) if ours else data
             new = {k.strip(): v for k, v in found.items() if isinstance(v, (dict, str)) and k.strip() and not k.startswith("__")}
             new[codes.DEVICES_KEY] = list(data.get("devices") or data.get(codes.DEVICES_KEY) or [])
             if data.get("version") == 2:
                 new[codes.FORMAT_KEY] = codes.FORMAT
             codes.upgrade(new)
-            imported = data.get("virtual", {}) if "buttons" in data else data.get(virtual.KEY, {})
-            if not isinstance(imported, dict):
-                raise ValueError
-            imported = {i: virtual.migrate(c) for i, c in imported.items()}
+            devices = data.get("virtual") if ours else data.get(virtual.KEY)
+            if devices is not None:
+                devices = {i: virtual.migrate(c) for i, c in devices.items()}
         except (ValueError, AttributeError, TypeError, KeyError) as e:
             raise error(self.hass, "bad_import") from e
         usable = {k: v for k, v in codes.buttons(new).items() if codes.own_codes(v) or v.get("raw")}
-        if not usable and not imported:
+        remotes = new[codes.DEVICES_KEY]
+        if not usable and not devices:
             raise error(self.hass, "bad_import")
-        for ident, config in imported.items():
-            if not ident.strip() or not virtual.valid(config, usable, new[codes.DEVICES_KEY], allow_missing=True):
+        known = usable
+        if devices and not about:
+            # Only virtual devices: they use the buttons that are here. One that is not here has to be chosen again.
+            known, remotes_here = codes.buttons(self.saved), {codes.slug(d): d for d in self.devices()}
+            here = {codes.slug(k): k for k in known}
+            for ident, config in devices.items():
+                names = [obj[field] for obj, field in virtual.references(config)]
+                config = virtual.remap(config, {k: here.get(codes.slug(k)) for k in names if isinstance(k, str)})
+                if "device" in config:
+                    config["device"] = remotes_here.get(codes.slug(str(config["device"])))
+                    if config["device"] is None:
+                        del config["device"]
+                devices[ident] = config
+            remotes = []
+        for ident, config in (devices or {}).items():
+            if not ident.strip() or not virtual.valid(config, known, remotes if about else self.devices(), allow_missing=True):
                 raise error(self.hass, "bad_import")
-        if replace:
-            for ident in self.virtual.keys() - imported.keys():
+        return (usable if about else None), remotes, devices
+
+    def import_preview(self, text: str, replace: bool = False) -> dict[str, Any]:
+        """What importing this would do, by name: {"buttons": {"new", "replaced", "deleted"}, "virtual": {the same and
+        "missing": those with a button that is not here}}. Only the kinds that are in the file."""
+        buttons, _, devices = self._read_export(text)
+        out: dict[str, Any] = {}
+        if buttons is not None:
+            here, there = {codes.slug(k): k for k in codes.buttons(self.saved)}, {codes.slug(k) for k in buttons}
+            out["buttons"] = {
+                "new": [k for k in buttons if codes.slug(k) not in here],
+                "replaced": [here[codes.slug(k)] for k in buttons if codes.slug(k) in here],
+                "deleted": [k for slug, k in here.items() if slug not in there] if replace else [],
+            }
+        if devices is not None:
+            out["virtual"] = {
+                "new": [c["name"] for i, c in devices.items() if i not in self.virtual],
+                "replaced": [self.virtual[i].config["name"] for i in devices if i in self.virtual],
+                "deleted": [v.config["name"] for i, v in self.virtual.items() if i not in devices] if replace else [],
+                "missing": [c["name"] for c in devices.values() if virtual.broken(c)],
+            }
+        return out
+
+    async def async_import(self, text: str, replace: bool = False) -> dict[str, int]:
+        """Add what is in an export. Buttons with the same name are replaced, and their entities stay. With replace,
+        what is not in the export is deleted, but only of the kinds the export is about. Returns how many of each."""
+        buttons, remotes, devices = self._read_export(text)
+        if replace and devices is not None:
+            for ident in self.virtual.keys() - devices.keys():
                 await self.async_delete_virtual(ident)
-            keep = {codes.slug(d) for d in new[codes.DEVICES_KEY]}, {codes.slug(k) for k in usable}
+        if replace and buttons is not None:
+            keep = {codes.slug(d) for d in remotes}, {codes.slug(k) for k in buttons}
             for device in self.devices():
                 if codes.slug(device) not in keep[0]:
                     await self.async_delete_device(device)
             for key in list(codes.buttons(self.saved)):
                 if codes.slug(key) not in keep[1]:
                     await self.async_delete_button(key)
-        for device in new[codes.DEVICES_KEY]:
+        for device in remotes:
             await self.async_add_device(device)
         renamed = {}
-        for key, button in usable.items():
+        for key, button in (buttons or {}).items():
             existing = next((k for k in codes.buttons(self.saved) if codes.slug(k) == codes.slug(key)), None)
             if existing:
                 button |= {k: self.saved[existing][k] for k in ("device", "command")}
@@ -705,14 +749,14 @@ class RfHub:
             self.saved[existing or key] = button
             if not existing and self.add_button:
                 self.add_button(key)
-        for ident, config in imported.items():
+        for ident, config in (devices or {}).items():
             config = virtual.remap(config, renamed)
             if "device" in config:
                 config["device"] = self.device(config["device"])
             await self._install_virtual(ident, config)
         await self._save()
         self._buttons_changed()
-        return len(usable)
+        return {"buttons": len(buttons or {}), "virtual": len(devices or {})}
 
     # ---------------------------------------------------------------- firmware
 

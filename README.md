@@ -6,8 +6,8 @@ It adds an **RF** panel to the sidebar:
 
 - **Remotes:** learn buttons, send them, rename, move or delete them. Press a button of a real remote and it lights up here.
 - **Virtual devices** turn saved buttons into switches, lights, fans, covers and number sliders.
-- **Signals:** what the radio received and sent. Send a signal again, or save it as a button.
-- **Radio:** status, settings, firmware updates, export and import.
+- **Signals:** what the radio received and sent. Send a signal again, save it as a button, or copy the list as text.
+- **Radio:** status, settings, firmware updates, and export and import of the buttons, the virtual devices or everything.
 
 Every learned button is also a `button` entity on a device of its remote, so it works in dashboards, automations and voice assistants. Every remote has a sensor with the last button pressed on the real one.
 

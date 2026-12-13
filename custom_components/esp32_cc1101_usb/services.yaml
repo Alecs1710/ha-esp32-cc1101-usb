@@ -527,3 +527,37 @@ sync_virtual_device:
       description: "Cover position from 0 (closed) to 100 (open)."
       selector:
         number: {min: 0, max: 100, mode: slider, unit_of_measurement: "%"}
+
+export:
+  name: Export
+  description: Answers the remotes with their buttons, the virtual devices, or both, as the text of a file that Import in the RF panel takes.
+  fields:
+    what:
+      name: "What"
+      description: "What to export."
+      default: complete
+      selector:
+        select:
+          translation_key: export
+          options: [complete, buttons, virtual]
+    config_entry_id:
+      name: "Transceiver"
+      description: "Only needed with more than one ESP32."
+      selector:
+        config_entry: {integration: esp32_cc1101_usb}
+
+get_signals:
+  name: Get signals
+  description: Answers the signals received and sent since Home Assistant started, newest first, with the code and button of each.
+  fields:
+    limit:
+      name: "Limit"
+      description: "How many signals at most."
+      default: 100
+      selector:
+        number: {min: 1, max: 100, step: 1, mode: box}
+    config_entry_id:
+      name: "Transceiver"
+      description: "Only needed with more than one ESP32."
+      selector:
+        config_entry: {integration: esp32_cc1101_usb}

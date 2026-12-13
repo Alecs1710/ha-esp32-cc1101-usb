@@ -515,9 +515,70 @@ async def virtual_devices(hass, esp, ws):
     imported = await overview()
     check("import restores all virtual mappings", {k: v["config"] for k, v in imported.items()}
           == {k: v["config"] for k, v in restored.items()}, imported)
+    await partial_exports(hass, esp, ws, overview)
     for kind in ids:
         check(f"import adds the {kind} entity again", entity_id(kind) and state(kind) and state(kind).state != "unavailable", entity_id(kind))
     await feature_devices(hass, esp, ws, codes)
+
+
+async def partial_exports(hass, esp, ws, overview):
+    """Only the buttons, only the virtual devices: replacing one leaves the other alone."""
+    print("exports of one kind")
+
+    async def export(what):
+        answer = await hass.services.async_call(DOMAIN, "export", {"what": what}, blocking=True, return_response=True)
+        check(f"the action and the panel export the same {what}", {**json.loads(answer["content"]), "exported_at": 0}
+              == {**json.loads((await ws("rf/export", what=what))["content"]), "exported_at": 0})
+        return json.loads(answer["content"])
+
+    hub = hass.data[DOMAIN][ENTRY]
+    everything, buttons, virtual = [await export(what) for what in ("complete", "buttons", "virtual")]
+    check("each has its kind", (set(buttons) & set(virtual), everything["buttons"], everything["virtual"])
+          == ({"version", "exported_at"}, buttons["buttons"], virtual["virtual"]), (list(buttons), list(virtual)))
+    before = await overview()
+    configs = lambda found: {k: v["config"] for k, v in found.items()}
+
+    fewer = {**buttons, "buttons": {k: v for k, v in buttons["buttons"].items() if k != "Door - Bell"},
+             "devices": [*buttons["devices"], "Attic"]}
+    fewer["buttons"]["Attic - New"] = buttons["buttons"]["Door - Bell"] | {"device": "Attic", "command": "New"}
+    preview = await ws("rf/import/preview", content=json.dumps(fewer), replace=True)
+    check("the preview tells what is new and deleted", list(preview) == ["buttons"] and preview["buttons"]["new"] == ["Attic - New"]
+          and preview["buttons"]["deleted"] == ["Door - Bell"] and len(preview["buttons"]["replaced"]) == len(fewer["buttons"]) - 1, preview)
+    check("and changes nothing", json.loads(hub.export())["buttons"] == everything["buttons"])
+    done = await ws("rf/import", content=json.dumps(fewer), replace=True)
+    await hass.async_block_till_done()
+    now = json.loads(hub.export())
+    check("the import does that", done == {"buttons": len(fewer["buttons"]), "virtual": 0}
+          and "Attic - New" in now["buttons"] and "Door - Bell" not in now["buttons"], (done, list(now["buttons"])))
+    check("replacing buttons keeps the virtual devices", configs(await overview()) == configs(before))
+    await ws("rf/import", content=json.dumps(buttons), replace=True)
+    await hass.async_block_till_done()
+    check("and back", json.loads(hub.export())["buttons"] == everything["buttons"] and not hass.states.get("button.attic_new"))
+
+    one = next(iter(virtual["virtual"]))
+    changed = json.loads(json.dumps({**virtual, "virtual": {one: virtual["virtual"][one]}}).replace("Studio - ", "STUDIO - "))
+    preview = await ws("rf/import/preview", content=json.dumps(changed), replace=True)
+    check("virtual devices find their buttons here", list(preview) == ["virtual"] and preview["virtual"]["missing"] == []
+          and len(preview["virtual"]["deleted"]) == len(before) - 1, preview)
+    await ws("rf/import", content=json.dumps(changed), replace=True)
+    await hass.async_block_till_done()
+    check("replacing virtual devices keeps the buttons", configs(await overview()) == {one: before[one]["config"]}
+          and json.loads(hub.export())["buttons"] == everything["buttons"], await overview())
+    lost = json.loads(json.dumps(changed).replace("STUDIO - ", "Elsewhere - "))
+    preview = await ws("rf/import/preview", content=json.dumps(lost))
+    check("a button that is not here is told", preview["virtual"]["missing"] == [before[one]["config"]["name"]], preview)
+    await ws("rf/import", content=json.dumps(lost))
+    await hass.async_block_till_done()
+    check("and the device waits for it", (await overview())[one]["broken"], await overview())
+    await ws("rf/import", content=json.dumps(virtual), replace=True)
+    await hass.async_block_till_done()
+    check("importing again repairs it", configs(await overview()) == configs(before), await overview())
+
+    for code in (0x222222, 0x333333):
+        esp.hear(code, bits=24)
+        await asyncio.sleep(0.2)
+    found = await hass.services.async_call(DOMAIN, "get_signals", {"limit": 2}, blocking=True, return_response=True)
+    check("the signals can be asked for", [s["code"] for s in found["signals"]] == ["0x333333", "0x222222"] and found["signals"] == (await ws("rf/get"))["signals"][:2], found)
 
 
 async def feature_devices(hass, esp, ws, codes):

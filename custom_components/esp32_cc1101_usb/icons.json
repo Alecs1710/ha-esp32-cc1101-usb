@@ -23,6 +23,12 @@
     },
     "flash_firmware": {
       "service": "mdi:chip"
+    },
+    "export": {
+      "service": "mdi:export"
+    },
+    "get_signals": {
+      "service": "mdi:swap-vertical"
     }
   }
 }

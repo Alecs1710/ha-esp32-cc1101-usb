@@ -5,7 +5,12 @@ import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-const SOURCE = fs.readFileSync(new URL("../../custom_components/esp32_cc1101_usb/frontend/rf-remotes-panel.js", import.meta.url), "utf8");
+// The panel is a module that imports its copy of ha-panel-kit; for this stand-in the kit is put in front of it as
+// plain script (its imports and exports taken out, in dependency order).
+const FRONTEND = "../../custom_components/esp32_cc1101_usb/frontend/";
+const read = (rel) => fs.readFileSync(new URL(FRONTEND + rel, import.meta.url), "utf8");
+const plain = (text) => text.replace(/^import .*$/gm, "").replace(/^export \{[^}]*\}.*$/gm, "").replace(/^export /gm, "");
+const SOURCE = ["dom", "style", "guard", "dialogs", "files", "router"].map((f) => plain(read(`kit/js/${f}.js`))).join("\n") + "\n" + plain(read("rf-remotes-panel.js"));
 
 class Node {
   constructor(tag = "") { this.tag = tag; this.kids = []; this.attrs = {}; this.on = {}; this.isConnected = true; this.classes = new Set(); this.classList = { add: (c) => this.classes.add(c), remove: (c) => this.classes.delete(c) }; }
@@ -18,7 +23,7 @@ class Node {
   attachShadow() { return (this.shadowRoot = new Node("shadow")); }
   click() { return Promise.all((this.on.click || []).map((f) => f({ target: this, currentTarget: this, stopPropagation() {} }))); }
   type(value) { this.dispatchEvent({ type: "value-changed", detail: { value }, stopPropagation() {} }); } // into an ha-form
-  *all() { yield this; for (const k of this.kids) if (k instanceof Node) yield* k.all(); }
+  *all() { yield this; for (const k of this.kids) if (k instanceof Node && !k.removed) yield* k.all(); }
   get text() { return [this.textContent || "", ...this.kids.map((k) => (k instanceof Node ? k.text : String(k)))].join(" ").replace(/\s+/g, " "); }
 }
 
@@ -76,8 +81,9 @@ async function open(tab, { language = "en", data = overview(), answers = {}, pre
     removeEventListener(type, fn) { listeners.get(type)?.delete(fn); } };
   sandbox.window = sandbox;
   sandbox.URL = URL;
-  vm.runInNewContext(SOURCE.replace("import.meta.url", JSON.stringify("https://example.test/panel.js?v=1")), sandbox);
+  vm.runInNewContext(SOURCE, sandbox);
   const p = new Panel();
+  p.connectedCallback();
   let push;
   p.addEventListener("hass-notification", (e) => toasts.push(e.detail.message));
   const route = () => { p.route = { prefix, path: history.path.slice(prefix.length) }; };
@@ -97,7 +103,7 @@ async function open(tab, { language = "en", data = overview(), answers = {}, pre
     } };
   await settle();
   const all = () => [...p.shadowRoot.all()].filter((n) => !n.removed);
-  return { p, calls, toasts, history, dispatch, push: (e) => push(e), all,
+  return { p, sandbox, calls, toasts, history, dispatch, push: (e) => push(e), all,
     page: () => p._body.text, modal: () => p._modalEl?.text,
     find: (tag, text, root = p.shadowRoot) => [...root.all()].find((n) => n.tag === tag && (n.text.trim() === text || n.label === text)),
     last: (command) => calls.filter(([c]) => c === command).at(-1)?.[1] };
@@ -144,16 +150,16 @@ test("extended HA fab uses the icon slot and falls back when unavailable", async
   assert.ok(old.find("button", "Save"));
 });
 
-test("a new panel version reloads only once without registering twice", () => {
-  let registered, reloads = 0, last;
-  const load = (version) => vm.runInNewContext(SOURCE.replace("import.meta.url", JSON.stringify("https://example.test/panel.js?v=" + version)), {
-    HTMLElement: Node, URL, sessionStorage: { getItem: () => last, setItem: (_, v) => { last = v; } },
+test("a new panel version loads the open page again only once", () => {
+  let registered, reloads = 0, last = null;
+  const load = () => vm.runInNewContext(SOURCE, {
+    HTMLElement: Node, sessionStorage: { getItem: () => last, setItem: (_, v) => { last = v; } },
     customElements: { get: () => registered, define: (_, panel) => { assert.equal(registered, undefined); registered = panel; } },
     location: { reload: () => { reloads++; } },
   });
-  load(1); load(1);
+  load();
   assert.equal(reloads, 0);
-  load(2); load(2);
+  load(); load();
   assert.equal(reloads, 1);
 });
 
@@ -449,23 +455,72 @@ test("renaming and deleting ask first", async () => {
   assert.equal(x.last("device/delete").device, "Fan");
 });
 
-test("import accepts pasted text and rejects an empty field", async () => {
-  const x = await open("radio", { answers: { import: { count: 2 } } });
+const preview = { buttons: { new: ["A - B", "A - C"], replaced: ["Fan - Light"], deleted: ["Fan - Old"] }, virtual: { new: [], replaced: [], deleted: [], missing: ["Lamp"] } };
+
+test("import takes pasted text, tells what it would do, and only then does it", async () => {
+  const x = await open("radio", { answers: { "import/preview": preview, import: { buttons: 3, virtual: 1 } } });
   await x.find("ha-button", "Import…").click();
   const form = x.find("ha-form", "", x.p._modalEl);
-  assert.equal(form.schema[0].label, "Or paste the backup here");
+  assert.equal(form.schema[0].label, "Or paste the export here");
   assert.equal(form.schema[0].selector.text.multiline, true);
-  await x.find("ha-button", "Import").click();
-  assert.ok(x.toasts.includes("Choose a file or paste a backup."));
-  assert.equal(x.last("import"), undefined);
+  await x.find("ha-button", "Next").click();
+  assert.ok(x.toasts.includes("Choose a file or paste an export."));
+  assert.equal(x.last("import/preview"), undefined);
   form.type({ content: '{"version":2}', replace: true });
+  await x.find("ha-button", "Next").click();
+  assert.deepEqual({ ...x.last("import/preview") }, { content: '{"version":2}', replace: true });
+  assert.equal(x.last("import"), undefined);
+  for (const text of ["2 new · 1 replaced · 1 deleted", "none", "These are deleted: Fan - Old.", "to be chosen again afterwards: Lamp."]) assert.ok(x.modal().includes(text), text);
+  await x.find("ha-button", "Back").click(); // with what was typed
+  assert.equal(x.find("ha-form", "", x.p._modalEl).data.content, '{"version":2}');
+  await x.find("ha-button", "Next").click();
   await x.find("ha-button", "Import").click();
   assert.deepEqual({ ...x.last("import") }, { content: '{"version":2}', replace: true });
   assert.equal(x.modal(), undefined);
+  assert.ok(x.toasts.includes("Imported: 3 buttons and 1 virtual devices."));
+  assert.equal(x.history.length, 2); // one entry for all its steps, gone back from
+});
+
+test("export asks what, and saves or copies it", async () => {
+  const x = await open("radio", { answers: { export: ({ what }) => ({ content: `{"what":"${what}"}` }) } });
+  const files = [], copied = [];
+  Object.assign(x.sandbox, { Blob: class { constructor(parts) { this.text = parts.join(""); } }, navigator: { clipboard: { writeText: async (text) => copied.push(text) } },
+    URL: { createObjectURL: (blob) => blob.text, revokeObjectURL() {} }, setTimeout: () => 0 });
+  const create = x.sandbox.document.createElement;
+  x.sandbox.document.createElement = (tag) => { const e = create(tag); if (tag === "a") e.click = () => files.push([e.attrs.download, e.attrs.href]); return e; };
+  for (const [what, name] of [["complete", "rf-remotes.json"], ["buttons", "rf-buttons.json"], ["virtual", "rf-virtual.json"]]) {
+    await x.find("ha-button", "Export…").click();
+    if (what !== "complete") x.find("ha-form", "", x.p._modalEl).type({ what });
+    await x.find("ha-button", "Copy").click();
+    assert.equal(copied.at(-1), `{"what":"${what}"}`);
+    await x.find("ha-button", "Save file").click();
+    assert.deepEqual(files.at(-1), [name, `{"what":"${what}"}`]);
+    assert.equal(x.modal(), undefined);
+  }
+});
+
+test("the signals are copied as text", async () => {
+  const x = await open("signals");
+  const copied = [];
+  x.sandbox.navigator = { clipboard: { writeText: async (text) => copied.push(text) } };
+  await x.find("ha-button", "Copy log").click();
+  await settle();
+  const [head, ...lines] = copied[0].trimEnd().split("\n");
+  assert.match(head, /newest first\. Firmware 3\.8\.7/);
+  assert.equal(lines.length, 4);
+  assert.match(lines[0], /^2026-01-01 \d\d:00:00\treceived\tunknown\t0x5A3C4F52\t32 bits\tprotocol 1\t65 pulses\t-40 dBm$/);
+  assert.match(lines[1], /\treceived\tFan - Light\t.*\tx4$/);
+  assert.match(lines[2], /\tsent\tFan - Light\t/);
+  assert.match(lines[3], /\treceived\tno code\tprotocol 1/);
+  assert.ok(x.toasts.includes("Copied."));
+  x.p._data.signals = [];
+  await x.find("ha-button", "Copy log").click();
+  assert.equal(copied.length, 1);
+  assert.ok(x.toasts.includes("Nothing to copy yet."));
 });
 
 test("Choose file fills the editable backup field and keeps Replace", async () => {
-  const x = await open("radio", { answers: { import: { count: 1 } } });
+  const x = await open("radio", { answers: { "import/preview": preview, import: { buttons: 1, virtual: 0 } } });
   x.p._importDialog();
   const modal = x.p._modalEl, file = x.find("input", "", modal), form = x.find("ha-form", "", modal);
   assert.equal(file.attrs.type, "file");
@@ -486,6 +541,7 @@ test("Choose file fills the editable backup field and keeps Replace", async () =
   assert.equal(form.data.content, '{"version":1}');
   assert.equal(form.data.replace, true);
   form.type({ ...form.data, content: '{"version":2}' });
+  await x.find("ha-button", "Next").click();
   await x.find("ha-button", "Import").click();
   assert.deepEqual({ ...x.last("import") }, { content: '{"version":2}', replace: true });
 });

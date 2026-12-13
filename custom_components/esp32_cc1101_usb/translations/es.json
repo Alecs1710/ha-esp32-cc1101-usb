@@ -206,6 +206,34 @@
           "description": "Posición de la persiana de 0 (cerrada) a 100 (abierta)."
         }
       }
+    },
+    "export": {
+      "name": "Exportar",
+      "description": "Devuelve los mandos con sus botones, los dispositivos virtuales o ambos, como el texto de un archivo que acepta Importar en el panel RF.",
+      "fields": {
+        "what": {
+          "name": "Qué",
+          "description": "Qué exportar."
+        },
+        "config_entry_id": {
+          "name": "Transceptor",
+          "description": "Solo hace falta con más de un ESP32."
+        }
+      }
+    },
+    "get_signals": {
+      "name": "Obtener señales",
+      "description": "Devuelve las señales recibidas y enviadas desde que arrancó Home Assistant, lo último primero, con el código y el botón de cada una.",
+      "fields": {
+        "limit": {
+          "name": "Límite",
+          "description": "Cuántas señales como máximo."
+        },
+        "config_entry_id": {
+          "name": "Transceptor",
+          "description": "Solo hace falta con más de un ESP32."
+        }
+      }
     }
   },
   "selector": {
@@ -216,6 +244,13 @@
         "fan": "Ventilador",
         "cover": "Persiana",
         "number": "Número"
+      }
+    },
+    "export": {
+      "options": {
+        "complete": "Todo",
+        "buttons": "Botones",
+        "virtual": "Dispositivos virtuales"
       }
     }
   },
