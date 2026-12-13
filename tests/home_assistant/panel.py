@@ -10,6 +10,7 @@ import sys
 import time
 import traceback
 
+from homeassistant.const import MAJOR_VERSION
 from playwright.async_api import async_playwright
 
 from esp32 import changing
@@ -86,7 +87,8 @@ class Walk:
         await page.locator(".fab").click()
         await self.filled("learning", modal.locator("ha-form"), [None, None])
         await self.shot("learn-names")
-        if self.page.viewport_size == DESKTOP:
+        # In older versions the list's field keeps every Escape for itself, even once the list is closed.
+        if self.page.viewport_size == DESKTOP and MAJOR_VERSION >= 2026:
             await modal.locator("ha-selector-select").click()
             await asyncio.sleep(0.6)
             await page.keyboard.press("Escape")
