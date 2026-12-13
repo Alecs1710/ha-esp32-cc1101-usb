@@ -309,8 +309,9 @@ class RfRemotesPanel extends HTMLElement {
     if (!this._ready) return;
     const prefix = this._route?.prefix || "/rf-remotes";
     const ed = this._editing;
+    // The route is made here: opened from the sidebar its path is empty, and no tab would be marked as open.
     const page = this._follow(el("hass-tabs-subpage", {
-      ".hass": this._hass, ".narrow": !!this._narrow, ".route": this._route || { prefix, path: "/" + this._tab },
+      ".hass": this._hass, ".narrow": !!this._narrow, ".route": { prefix, path: "/" + this._tab },
       ".tabs": TABS.map(([path, name, iconPath]) => ({ path: `${prefix}/${path}`, name: t(name), iconPath })),
       ".mainPage": !ed, ".backCallback": ed ? () => this._open(null) : undefined,
     }));

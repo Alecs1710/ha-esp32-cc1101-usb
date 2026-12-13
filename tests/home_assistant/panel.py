@@ -13,7 +13,7 @@ import traceback
 from playwright.async_api import async_playwright
 
 from esp32 import changing
-from run import DOMAIN, ENTRY, URL, Browser, check, main
+from run import DOMAIN, ENTRY, URL, Browser, check, fails, main
 
 SHOTS = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "screenshots")
 ELEMENTS = ["hass-tabs-subpage", "ha-form", "ha-card", "ha-button", "ha-icon-button", "ha-alert", "ha-svg-icon"]
@@ -164,7 +164,10 @@ class Walk:
 
 async def scenario(hass, esp):
     SHOTS.mkdir(parents=True, exist_ok=True)
-    refresh, access = await Browser(hass).log_in()
+    ws = await Browser(hass).open()
+    await fails(ws("http/config/promote"))  # otherwise Home Assistant asks, over every page, to confirm its port
+    await ws.session.close()
+    refresh, access = await ws.log_in()
     tokens = {"hassUrl": URL, "clientId": URL + "/", "access_token": access, "refresh_token": refresh, "token_type": "Bearer", "expires_in": 1800, "expires": (time.time() + 1800) * 1000}
     async with async_playwright() as playwright:
         chrome = await playwright.chromium.launch(channel="chrome")
@@ -183,6 +186,7 @@ async def scenario(hass, esp):
                 except Exception:
                     check(f"{part.__name__} could be used", False, traceback.format_exc())
                     await page.screenshot(path=SHOTS / f"{look}-failed-{part.__name__}.png")
+                    print("DEBUG", await page.evaluate("""() => { const h = document.querySelector("home-assistant")?.hass || {}; return JSON.stringify(Object.fromEntries(Object.entries(h).map(([k, v]) => [k, v === null ? "null" : v === undefined ? "undefined" : typeof v === "object" ? Object.keys(v).length : String(v).slice(0, 30)]))); }"""))
                     break
             for e in errors:
                 print("  browser:", e)
