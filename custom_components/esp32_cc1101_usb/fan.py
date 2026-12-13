@@ -1,6 +1,9 @@
 """Virtual RF fan entities."""
 
+import math
+
 from homeassistant.components.fan import FanEntity, FanEntityFeature
+from homeassistant.util.percentage import percentage_to_ranged_value, ranged_value_to_percentage
 
 from . import virtual
 from .virtual_entity import VirtualPower, setup_virtual
@@ -29,9 +32,13 @@ class VirtualFan(VirtualPower, FanEntity):
     def speed_count(self):
         return virtual.count(self.device.config) or 1
 
+    # Speeds and percentages are converted like every fan in Home Assistant: speed 2 of 3 is 66 %.
     @property
     def percentage(self):
-        return 0 if self.is_on is False else self.output(100)
+        level = self.device.state.get("level")
+        if self.is_on is False:
+            return 0
+        return ranged_value_to_percentage((1, self.speed_count), level) if level else None
 
     async def async_turn_on(self, percentage=None, preset_mode=None, **kwargs):
         if percentage is None:
@@ -40,4 +47,7 @@ class VirtualFan(VirtualPower, FanEntity):
             await self.async_set_percentage(percentage)
 
     async def async_set_percentage(self, percentage):
-        await self.set_output(percentage, 100)
+        if not percentage:
+            await self.async_turn_off()
+        else:
+            await self.device.send({"level": math.ceil(percentage_to_ranged_value((1, self.speed_count), percentage))})

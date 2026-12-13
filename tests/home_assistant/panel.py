@@ -147,6 +147,43 @@ class Walk:
     async def tab(self, n):
         await self.page.locator("hass-tabs-subpage #tabbar a").nth(n).click()
 
+    async def virtual(self):
+        page = self.page
+        name, ident = f"Desk lamp {self.n}", f"desk_lamp_{self.n}"
+        await self.tab(1)
+        await page.wait_for_url("**/rf-remotes/virtual")
+        await page.locator(".fab").click()
+        await page.wait_for_url("**/virtual/new")
+        editor = page.locator(".virtual-form")
+        field = editor.locator("input[type=text]")
+        await field.fill(name)
+        await editor.locator("select").first.select_option("switch")
+        # The three button pickers are Toggle, On and Off in both languages.
+        pickers = editor.locator('select:has(option[value="Desk - On"])')
+        await pickers.nth(1).select_option("Desk - On")
+        await pickers.nth(2).select_option("Desk - Off")
+        await self.shot("virtual-editor")
+        await page.locator(".fab").click()
+        await self.until("the switch is saved with both buttons", lambda: ident in self.hub.virtual
+                         and self.hub.virtual[ident].config.get("power") == {"on": "Desk - On", "off": "Desk - Off"})
+        item = page.locator(".item-head", has_text=name)
+        await item.wait_for()
+        await item.scroll_into_view_if_needed()
+        await self.in_view("the new switch is listed", item)
+        await self.shot("virtual-list")
+        await item.click()
+        await page.wait_for_url(f"**/virtual/device/{ident}")
+        check("the saved switch opens", await field.input_value() == name)
+        await page.go_back()
+        await item.wait_for()
+        check("Back returns to the virtual device list", page.url.endswith("/virtual") and not await editor.is_visible(), page.url)
+        await page.go_forward()
+        await field.wait_for()
+        check("Forward reopens the saved switch", page.url.endswith(f"/virtual/device/{ident}") and await field.input_value() == name
+              and await pickers.nth(1).input_value() == "Desk - On" and await pickers.nth(2).input_value() == "Desk - Off", page.url)
+        await page.go_back()
+        await item.wait_for()
+
     async def signals(self):
         page, modal = self.page, self.page.locator(".modal")
         await self.tab(2)
@@ -213,7 +250,7 @@ async def scenario(hass, esp):
             page.on("pageerror", lambda e, errors=errors: errors.append(e.stack or str(e)))
             page.on("console", lambda m, errors=errors: m.type in ("error", "warning") and errors.append(f"{m.type}: {m.text} {m.location.get('url')}"))
             walk = Walk(hass, esp, page, n, look)
-            for part in (walk.remotes, walk.learn, walk.button, walk.signals, walk.radio):
+            for part in (walk.remotes, walk.learn, walk.button, walk.virtual, walk.signals, walk.radio):
                 try:
                     await part()
                 except Exception:

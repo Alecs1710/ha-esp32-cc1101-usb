@@ -52,7 +52,7 @@ class Esp32:
                 self.damage -= 1
                 self.say(event="error", message="bad_checksum")
             else:
-                self.sent.append(cmd)
+                self.sent.append({**cmd, "at": asyncio.get_running_loop().time()})
                 self.say(event="tx_complete", status="ok")
 
     def hear(self, code, bits=32, protocol=1, pulse=260, rssi=-40):

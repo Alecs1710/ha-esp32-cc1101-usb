@@ -321,14 +321,143 @@ async def scenario(hass, esp):
     check("with its own remotes", r["devices"] == [] and len(r["transceivers"]) == 2, r)
     await hass.config_entries.async_remove(second)
     check("and removed again", list(hass.data[DOMAIN]) == [ENTRY], list(hass.data[DOMAIN]))
+    try:
+        await virtual_devices(hass, esp, ws)
+    finally:
+        await ws.session.close()
+
+
+async def virtual_devices(hass, esp, ws):
+    print("virtual devices")
+    # Separate buttons for each action, so a press cannot change another estimate.
+    commands = "Toggle Low Medium High Spare On Off Up Down Open Close Stop".split()
+    codes = {name: 0xC10000 + i * 0x101 for i, name in enumerate(commands)}
+    buttons = {f"Studio - {name}": {"type": "code", "code": code, "bits": 24, "protocol": 1, "pulse_length": 260}
+               for name, code in codes.items()}
+    await ws("rf/import", content=json.dumps({"version": 2, "buttons": buttons}))
+    entities = er.async_get(hass)
+    clock = asyncio.get_running_loop().time
+    sent = lambda: [c.get("code") for c in esp.sent]
+    ids = {}
+
+    def entity_id(kind):
+        return entities.async_get_entity_id(kind, DOMAIN, f"esp32_cc1101_virtual_{ENTRY}_{ids[kind]}")
+
+    def state(kind):
+        return hass.states.get(entity_id(kind))
+
+    async def create(kind, **config):
+        result = await ws("rf/virtual/save", config={"type": kind, "name": f"Studio {kind}", **config})
+        ids[kind] = result["id"]
+        await hass.async_block_till_done()
+        eid = entity_id(kind)
+        check(f"the {kind} has the expected unique id and assumed state",
+              ids[kind] == f"studio_{kind}" and eid and eid.startswith(kind + ".") and state(kind)
+              and state(kind).attributes.get("assumed_state") is True, (result, eid))
+
+    async def call(kind, service, **data):
+        await hass.services.async_call(kind, service, {"entity_id": entity_id(kind), **data}, blocking=True)
+
+    async def overview():
+        return {v["id"]: v for v in (await ws("rf/get"))["virtual"]}
+
+    async def toggle():
+        # A missing frame must not look like a suppressed echo.
+        last = (await ws("rf/get"))["signals"][0]["id"]
+        esp.hear(codes["Toggle"], bits=24)
+        for _ in range(50):
+            await asyncio.sleep(0.02)
+            signal = (await ws("rf/get"))["signals"][0]
+            if signal["id"] != last:
+                break
+        check("the toggle reached the receiver", signal["id"] != last and signal["direction"] == "rx"
+              and signal["key"] == "Studio - Toggle", signal)
+
+    # The second command also takes us beyond the first toggle's echo window.
+    fan = {"power": {"toggle": "Studio - Toggle"}, "delay_ms": 1700,
+           "level": {"mode": "direct", "buttons": ["Studio - Low", "Studio - Medium", "Studio - High"]}}
+    await create("fan", **fan)
+    esp.sent.clear()
+    await call("fan", "set_percentage", percentage=66)
+    check("the fan sends power then the middle speed", sent() == [codes["Toggle"], codes["Medium"]], esp.sent)
+    check("the two presses are spaced by the configured delay",
+          len(esp.sent) == 2 and 1.65 <= esp.sent[1]["at"] - esp.sent[0]["at"] <= 2.4, esp.sent)
+    check("the fan is on at 66 percent", state("fan").state == "on" and state("fan").attributes.get("percentage") == 66, state("fan"))
+    await toggle()
+    check("the physical toggle turns the fan off", state("fan").state == "off", state("fan"))
+    esp.sent.clear()
+    await ws("rf/send", key="Studio - Toggle")
+    check("sending the saved toggle turns it on", sent() == [codes["Toggle"]] and state("fan").state == "on", esp.sent)
+    await toggle()
+    check("an echo within one second does not toggle again",
+          esp.sent and clock() - esp.sent[0]["at"] < 1 and state("fan").state == "on", state("fan"))
+    await asyncio.sleep(1.6)
+    await toggle()
+    check("the same press after the echo window counts", state("fan").state == "off", state("fan"))
+
+    await create("switch", power={"on": "Studio - On", "off": "Studio - Off"})
+    esp.sent.clear()
+    await call("switch", "turn_on")
+    await call("switch", "turn_on")
+    check("turning on twice sends On once", sent() == [codes["On"]] and state("switch").state == "on", esp.sent)
+
+    await create("number", min=0, max=100, delay_ms=50, level={"mode": "steps", "steps": 5, "up": "Studio - Up", "down": "Studio - Down"})
+    esp.sent.clear()
+    await ws("rf/virtual/set_state", virtual_id=ids["number"], state={"level": 1})
+    await call("number", "set_value", value=100)
+    check("four Up presses take the slider from 0 to 100", sent() == [codes["Up"]] * 4 and float(state("number").state) == 100, esp.sent)
+    esp.sent.clear()
+    await ws("rf/virtual/set_state", virtual_id=ids["number"], state={"level": 3})
+    check("sync sets the slider to 50 without sending", not esp.sent and float(state("number").state) == 50, (esp.sent, state("number")))
+
+    await create("cover", open="Studio - Open", close="Studio - Close", stop="Studio - Stop", travel_s=2)
+    await ws("rf/virtual/set_state", virtual_id=ids["cover"], state={"position": 0})
+    esp.sent.clear()
+    await call("cover", "set_cover_position", position=50)
+    check("the cover opens and stops after half its travel time", sent() == [codes["Open"], codes["Stop"]]
+          and 0.95 <= esp.sent[1]["at"] - esp.sent[0]["at"] <= 1.4, esp.sent)
+    check("the cover stopped near halfway", state("cover").state == "open"
+          and 48 <= state("cover").attributes.get("current_position", -1) <= 70, state("cover"))
+
+    await ws("rf/button/edit", key="Studio - High", name="Fast")
+    esp.sent.clear()
+    await call("fan", "set_percentage", percentage=100)
+    check("the fan still uses the renamed speed", sent() == [codes["Toggle"], codes["High"]]
+          and state("fan").attributes.get("percentage") == 100, esp.sent)
+    await ws("rf/button/delete", key="Studio - Fast")
+    broken = (await overview())[ids["fan"]]
+    check("a missing speed marks the fan broken and unavailable", broken["broken"] and state("fan").state == "unavailable", broken)
+
+    # Repair the mapping so all four estimates can be checked across the reload.
+    fan["level"]["buttons"][2] = "Studio - Spare"
+    await ws("rf/virtual/save", config={"name": "Studio fan", "type": "fan", **fan}, replacing_id=ids["fan"])
+    await hass.async_block_till_done()
+    await ws("rf/virtual/set_state", virtual_id=ids["fan"], state={"on": True, "level": 3})
+    estimates = {kind: (entity_id(kind), state(kind).state, state(kind).attributes.get("rf_estimate")) for kind in ids}
     before = {s.entity_id for s in hass.states.async_all()}
     check("reload", await hass.config_entries.async_reload(ENTRY))
     await hass.async_block_till_done()
     after = {s.entity_id for s in hass.states.async_all()}
     check("with the same entities", after == before, after ^ before)
-    await ws("rf/get")
+    restored = await overview()
     check("the panel was told", any(e["what"] == "closed" for e in ws.events), ws.events)
-    await ws.session.close()
+    for kind, (eid, value, estimate) in estimates.items():
+        check(f"reload restores the {kind} and its estimate", entity_id(kind) == eid and state(kind).state == value
+              and estimate and restored.get(ids[kind], {}).get("state") == estimate, (value, estimate, restored.get(ids[kind])))
+
+    print("virtual device backup")
+    export = (await ws("rf/export"))["content"]
+    for ident in ids.values():
+        await ws("rf/virtual/delete", virtual_id=ident)
+    await hass.async_block_till_done()
+    check("deleting virtual devices removes their registry entries", not await overview() and all(entity_id(k) is None for k in ids))
+    await ws("rf/import", content=export)
+    await hass.async_block_till_done()
+    imported = await overview()
+    check("import restores all virtual mappings", {k: v["config"] for k, v in imported.items()}
+          == {k: v["config"] for k, v in restored.items()}, imported)
+    for kind in ids:
+        check(f"import adds the {kind} entity again", entity_id(kind) and state(kind) and state(kind).state != "unavailable", entity_id(kind))
 
 
 async def main(scenario):
