@@ -468,16 +468,22 @@ class RfHub:
             raise error(self.hass, "no_device", name=name)
         return found
 
-    def register_device(self, name: str) -> dr.DeviceEntry:
-        """The device in Home Assistant's registry."""
-        return dr.async_get(self.hass).async_get_or_create(
+    def _registered(self, ident: tuple[str, str]) -> dr.DeviceEntry | None:
+        entries = dr.async_entries_for_config_entry(dr.async_get(self.hass), self.entry.entry_id)
+        return next((d for d in entries if ident in d.identifiers), None)
+
+    def register_device(self, name: str) -> None:
+        """Put a device in Home Assistant's registry, as connected through the transceiver. Entities only point to it."""
+        registry = dr.async_get(self.hass)
+        device = registry.async_get_or_create(
             config_entry_id=self.entry.entry_id,
             identifiers={self.device_ident(name)},
             name=name,
             manufacturer="ESP32 CC1101 RF",
             model="Learned RF Device",
-            via_device=(DOMAIN, self.entry.entry_id),
         )
+        if transceiver := self._registered((DOMAIN, self.entry.entry_id)):
+            registry.async_update_device(device.id, via_device_id=transceiver.id)
 
     async def async_add_device(self, name: str) -> None:
         """Make a device if it does not exist yet."""
@@ -499,10 +505,8 @@ class RfHub:
             return
         if any(codes.slug(d) == codes.slug(new) for d in self.devices() if d != old):
             raise error(self.hass, "device_exists", name=new)
-        registry = dr.async_get(self.hass)
-        entry = registry.async_get_device(identifiers={self.device_ident(old)})
-        if entry:
-            registry.async_update_device(entry.id, name=new, new_identifiers={self.device_ident(new)})
+        if entry := self._registered(self.device_ident(old)):
+            dr.async_get(self.hass).async_update_device(entry.id, name=new, new_identifiers={self.device_ident(new)})
         self.saved[codes.DEVICES_KEY] = [new if d == old else d for d in self.saved[codes.DEVICES_KEY]]
         moved = {}
         for key, button in codes.buttons(self.saved).items():
@@ -527,11 +531,8 @@ class RfHub:
         self.saved[codes.DEVICES_KEY] = [d for d in self.saved[codes.DEVICES_KEY] if d != name]
         self.sensor_entities.pop(codes.slug(name), None)
         await self._save()
-        if registry:
-            devices = dr.async_get(self.hass)
-            entry = devices.async_get_device(identifiers={self.device_ident(name)})
-            if entry:
-                devices.async_remove_device(entry.id)
+        if registry and (entry := self._registered(self.device_ident(name))):
+            dr.async_get(self.hass).async_remove_device(entry.id)
         self._changed("buttons")
 
     # ---------------------------------------------------------------- export and import
@@ -545,7 +546,8 @@ class RfHub:
         )
 
     async def async_import(self, text: str, replace: bool = False) -> int:
-        """Add the buttons of an export; those with the same name are replaced. Returns how many."""
+        """Add the buttons of an export; those with the same name are replaced, and their entities stay. Returns how
+        many. With replace, everything that is not in the export is deleted."""
         try:
             data = json.loads(text)
             found = data.get("buttons", {k: v for k, v in data.items() if not k.startswith("__")})
@@ -560,8 +562,13 @@ class RfHub:
         if not usable:
             raise error(self.hass, "bad_import")
         if replace:
+            keep = {codes.slug(d) for d in new[codes.DEVICES_KEY]}, {codes.slug(k) for k in usable}
             for device in self.devices():
-                await self.async_delete_device(device)
+                if codes.slug(device) not in keep[0]:
+                    await self.async_delete_device(device)
+            for key in list(codes.buttons(self.saved)):
+                if codes.slug(key) not in keep[1]:
+                    await self.async_delete_button(key)
         for device in new[codes.DEVICES_KEY]:
             await self.async_add_device(device)
         for key, button in usable.items():

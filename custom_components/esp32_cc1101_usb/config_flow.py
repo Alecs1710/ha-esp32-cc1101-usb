@@ -15,6 +15,7 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    Selector,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -95,9 +96,9 @@ def current_settings(entry: ConfigEntry) -> dict[str, Any]:
     return {**saved, CONF_FREQUENCY: get_preset_for_freq(float(saved[CONF_FREQUENCY]))}
 
 
-def settings_schema(settings: dict[str, Any], ports: dict[str, str]) -> vol.Schema:
+def settings_fields(settings: dict[str, Any], ports: dict[str, str]) -> dict[str, Selector]:
     """The form for them; the panel shows the same one."""
-    fields = {
+    return {
         CONF_PORT: _port_choice(ports, settings[CONF_PORT]),
         CONF_FREQUENCY: _choice(FREQUENCY_PRESETS),
         CONF_MODULATION: _choice(MODULATION_OPTIONS),
@@ -108,7 +109,11 @@ def settings_schema(settings: dict[str, Any], ports: dict[str, str]) -> vol.Sche
         CONF_BANDWIDTH: _number(58, 812, "kHz"),
         CONF_RX_MODE: _choice(RX_MODE_OPTIONS),
     }
-    return vol.Schema({vol.Required(name, default=settings[name]): field for name, field in fields.items()})
+
+
+def settings_schema(settings: dict[str, Any], ports: dict[str, str]) -> vol.Schema:
+    """That form, to check what was filled in."""
+    return vol.Schema({vol.Required(name, default=settings[name]): field for name, field in settings_fields(settings, ports).items()})
 
 
 def split_settings(settings: dict[str, Any]) -> tuple[str, dict[str, Any]]:

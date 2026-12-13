@@ -10,17 +10,15 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import voluptuous as vol
-import voluptuous_serialize
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
 from . import codes
 from .client import serial_ports
-from .config_flow import current_settings, settings_schema, split_settings
+from .config_flow import current_settings, settings_fields, settings_schema, split_settings
 from .const import CONF_PORT, DOMAIN, FIRMWARE_VERSION
 from .hub import RfHub
 from .texts import error
@@ -175,8 +173,9 @@ async def _import(hub: RfHub, msg: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _radio_get(hub: RfHub, msg: dict[str, Any]) -> dict[str, Any]:
-    schema = settings_schema(current_settings(hub.entry), await hub.hass.async_add_executor_job(serial_ports))
-    return {"schema": voluptuous_serialize.convert(schema, custom_serializer=cv.custom_serializer)}
+    settings = current_settings(hub.entry)
+    fields = settings_fields(settings, await hub.hass.async_add_executor_job(serial_ports))
+    return {"schema": [{"name": name, "required": True, "default": settings[name], **field.serialize()} for name, field in fields.items()]}
 
 
 async def _radio_set(hub: RfHub, msg: dict[str, Any]) -> None:

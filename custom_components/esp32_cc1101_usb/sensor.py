@@ -303,13 +303,7 @@ class Esp32DeviceLastButtonSensor(SensorEntity):
         self._reception_count = 0
         self._last_received_time = "Never"
         self._attr_unique_id = hub.sensor_uid(device)
-        self._attr_device_info = DeviceInfo(
-            identifiers={hub.device_ident(device)},
-            name=device,
-            manufacturer="ESP32 CC1101 RF",
-            model="Learned RF Device",
-            via_device=(DOMAIN, hub.entry.entry_id),
-        )
+        self._attr_device_info = DeviceInfo(identifiers={hub.device_ident(device)})
         self._attr_native_value = "None"
 
     @callback

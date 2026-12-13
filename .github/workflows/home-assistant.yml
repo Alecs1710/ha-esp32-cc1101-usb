@@ -1,0 +1,33 @@
+name: Home Assistant
+
+# Sets up and uses the integration in a real Home Assistant with a simulated transceiver: in the newest release, and in
+# the oldest one it supports (hacs.json).
+on:
+  workflow_call:
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { version: newest, python: "3.14" }
+          - { version: oldest, python: "3.13" }
+    name: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install Home Assistant
+        run: |
+          python -m venv "$RUNNER_TEMP/ha"
+          [ "${{ matrix.version }}" = newest ] || pin="==$(python -c "import json; print(json.load(open('hacs.json'))['homeassistant'])")"
+          "$RUNNER_TEMP/ha/bin/pip" install -q "homeassistant$pin"
+          "$RUNNER_TEMP/ha/bin/pip" list | grep -i "^homeassistant "
+      - name: Use the integration
+        run: |
+          . "$RUNNER_TEMP/ha/bin/activate"
+          python tests/home_assistant/run.py

@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.1
+
+- **Fixed: 4.0.0 did not load in Home Assistant 2026.9 and later** ("not loaded", "Invalid config"). It needed a library that Home Assistant no longer includes.
+- Import with **Replace** keeps the entities of the buttons that are in the file, so dashboards and automations keep working. It used to delete and create them again.
+- No longer uses the device functions that Home Assistant removes in 2027.8.
+
 ## 4.0.0
 
 - **Fixed: a button could send another button's code** (the fan turned on instead of the light). Two things caused it:

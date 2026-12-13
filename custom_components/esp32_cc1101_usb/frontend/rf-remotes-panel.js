@@ -362,7 +362,7 @@ class RfRemotesPanel extends HTMLElement {
   _follow(e) { this._live.add(e); return e; }
   _icon(path, label, onclick) { return el("ha-icon-button", { ".path": path, ".label": label, title: label, onclick }); }
   _alert(type, text, action) {
-    return el("ha-alert", { "alert-type": type }, text, action ? el("div", { class: "alert-action" }, el("ha-button", { size: "small", onclick: action[1] }, action[0])) : null);
+    return el("ha-alert", { "alert-type": type }, text, action ? el("div", { class: "alert-action" }, el("ha-button", { size: "s", onclick: action[1] }, action[0])) : null);
   }
   _form(schema, data, onChange) {
     const f = this._follow(el("ha-form", { ".hass": this._hass, ".data": data, ".schema": schema, ".computeLabel": (s) => s.label ?? s.name, ".computeHelper": (s) => s.helper }));
@@ -410,7 +410,7 @@ class RfRemotesPanel extends HTMLElement {
   }
   // A button that sends something, and waits until it is sent.
   _sendButton(values, { label = t("Send"), command = "send", ...attrs } = {}) {
-    const b = el("ha-button", { size: "small", appearance: "filled", ...attrs, onclick: async () => {
+    const b = el("ha-button", { size: "s", appearance: "filled", ...attrs, onclick: async () => {
       b.disabled = true;
       const r = await this._do(() => this.ws(command, values));
       b.disabled = false;

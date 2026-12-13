@@ -11,7 +11,11 @@ permissions:
   contents: write
 
 jobs:
+  home-assistant:
+    uses: ./.github/workflows/home-assistant.yml
+
   release:
+    needs: home-assistant
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
