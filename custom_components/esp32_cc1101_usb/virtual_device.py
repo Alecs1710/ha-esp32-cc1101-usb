@@ -46,7 +46,7 @@ class VirtualDevice:
             self._timer = None
         if state.get("moving"):
             remaining = 100 - state["position"] if state["moving"] > 0 else state["position"]
-            delay = remaining * self.config["travel_s"] / 100
+            delay = remaining * virtual.cover(self.config)["travel_s"] / 100
             self._timer = self.hub.hass.loop.call_later(min(1, delay), self._tick)
         if self.entity and self.entity.hass and self.entity.entity_id:
             self.entity.async_write_ha_state()
@@ -63,7 +63,7 @@ class VirtualDevice:
 
     async def sync(self, state):
         try:
-            virtual.checked(self.config, state)
+            state = virtual.checked(self.config, state)
         except ValueError as exc:
             raise error(self.hub.hass, "virtual_target") from exc
         self._cancel.set()
@@ -88,7 +88,7 @@ class VirtualDevice:
                 if i:
                     delay = config.get("delay_ms", 600) / 1000
                     if config["type"] == "cover":
-                        delay = abs(wanted["position"] - self.current()["position"]) * config["travel_s"] / 100
+                        delay = abs(wanted["position"] - self.current()["position"]) * virtual.cover(config)["travel_s"] / 100
                     try:
                         await asyncio.wait_for(cancel.wait(), delay)
                     except TimeoutError:

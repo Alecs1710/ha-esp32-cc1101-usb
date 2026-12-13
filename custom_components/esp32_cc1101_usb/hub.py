@@ -66,8 +66,14 @@ class RfHub:
     async def async_load(self) -> None:
         """Read the saved buttons, and repair those saved by versions before 4.0."""
         self.saved = await self.store.async_load() or {}
-        for ident, config in self.saved.get(virtual.KEY, {}).items():
+        migrated = False
+        for ident, old in self.saved.get(virtual.KEY, {}).items():
+            config = virtual.migrate(old)
+            migrated |= config != old
+            self.saved[virtual.KEY][ident] = config
             self.virtual[ident] = VirtualDevice(self, ident, config)
+        if migrated:
+            await self._save()
         if self.saved.get(codes.FORMAT_KEY) == codes.FORMAT:
             return
         before = copy.deepcopy(self.saved)
@@ -620,6 +626,10 @@ class RfHub:
         self._changed("virtual")
 
     async def async_save_virtual(self, config, replacing_id=None):
+        try:
+            config = virtual.migrate(config)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise error(self.hass, "virtual_invalid") from exc
         if not virtual.valid(config, codes.buttons(self.saved), self.devices()):
             raise error(self.hass, "virtual_invalid")
         config["name"] = config["name"].strip()
@@ -665,7 +675,8 @@ class RfHub:
             imported = data.get("virtual", {}) if "buttons" in data else data.get(virtual.KEY, {})
             if not isinstance(imported, dict):
                 raise ValueError
-        except (ValueError, AttributeError, TypeError) as e:
+            imported = {i: virtual.migrate(c) for i, c in imported.items()}
+        except (ValueError, AttributeError, TypeError, KeyError) as e:
             raise error(self.hass, "bad_import") from e
         usable = {k: v for k, v in codes.buttons(new).items() if codes.own_codes(v) or v.get("raw")}
         if not usable and not imported:

@@ -44,22 +44,22 @@ class VirtualNumber(VirtualEntity, NumberEntity):
 
     def __init__(self, device):
         super().__init__(device)
-        config = device.config
+        config = virtual.feature(device.config, "value")
         self._attr_native_min_value = config["min"]
         self._attr_native_max_value = config["max"]
         self._attr_native_unit_of_measurement = config.get("unit")
-        self._attr_native_step = (config["max"] - config["min"]) / (virtual.count(config) - 1)
+        self._attr_native_step = (config["max"] - config["min"]) / (config["levels"] - 1)
 
     @property
     def native_value(self):
-        level = self.device.state.get("level")
+        level = self.device.state.get("value")
         if level:
             return virtual.scaled(level, virtual.count(self.device.config), self.native_min_value, self.native_max_value)
         return None
 
     async def async_set_native_value(self, value):
         level = virtual.index_for(value, virtual.count(self.device.config), self.native_min_value, self.native_max_value)
-        await self.device.send({"level": level})
+        await self.device.send({"value": level})
 
 
 class Esp32TxPowerNumber(NumberEntity):

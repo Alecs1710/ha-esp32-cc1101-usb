@@ -14,7 +14,7 @@ class VirtualCover(VirtualEntity, CoverEntity):
     def __init__(self, device):
         super().__init__(device)
         features = CoverEntityFeature.OPEN | CoverEntityFeature.CLOSE
-        if device.config.get("stop"):
+        if virtual.cover(device.config).get("stop"):
             features |= CoverEntityFeature.STOP
         if virtual.timed(device.config):
             features |= CoverEntityFeature.SET_POSITION

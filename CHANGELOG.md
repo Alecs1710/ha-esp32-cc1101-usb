@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.3.0
+
+- **Virtual devices are set up the same way for every type.** Add the parts a device has (power, speed, direction, brightness, color temperature, effect…) and choose how the remote controls each one: a toggle, separate buttons, one button per level, up and down, a cycle in your own order, or a mix. Home Assistant uses the fewest presses.
+- **New:** fan direction, oscillation and presets, light effects, and the order of a cycle button (for example cold, neutral, warm) in the panel.
+- **New layout** for the virtual devices, their editor and Sync: one row for each control.
+- Devices made with 4.1 and 4.2, their backups and the fields of the actions keep working. `save_virtual_device` also takes `features`, and `sync_virtual_device` takes `state`.
+- Fixed: the RF page did not open after an update until it was refreshed. It now loads again by itself.
+
 ## 4.2.0
 
 Checked in the oldest (2025.2) and newest (2026.12) Home Assistant, with a simulated ESP32 and in a real browser.

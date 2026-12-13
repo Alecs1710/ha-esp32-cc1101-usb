@@ -69,6 +69,10 @@
           "name": "Mando",
           "description": "Asocia la entidad a este mando aprendido en lugar de crear un dispositivo independiente."
         },
+        "features": {
+          "name": "Funciones",
+          "description": "Lista de funciones con entidades de botón. Los campos individuales anteriores siguen disponibles, pero están obsoletos."
+        },
         "on": {
           "name": "Encender",
           "description": "Botón guardado que enciende el dispositivo."
@@ -180,6 +184,10 @@
         "entity_id": {
           "name": "Dispositivo virtual",
           "description": "Entidad virtual que se sincronizará."
+        },
+        "state": {
+          "name": "Estado",
+          "description": "Valores por función. Usa niveles desde 1 y posición en porcentaje. Los campos individuales están obsoletos."
         },
         "on": {
           "name": "Encendido",

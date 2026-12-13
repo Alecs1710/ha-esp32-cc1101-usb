@@ -28,6 +28,7 @@ SAVE = vol.Schema({
     vol.Required("name"): cv.string,
     vol.Required("type"): vol.In((*virtual.POWER, "cover", "number")),
     vol.Optional("virtual_device"): cv.entity_id,
+    vol.Optional("features"): [dict],
     vol.Optional("remote"): cv.string,
     **{vol.Optional(role): cv.entity_id for role in virtual.BUTTON_ROLES},
     vol.Optional("levels"): vol.All(cv.ensure_list, [cv.entity_id], vol.Length(min=1)),
@@ -45,6 +46,7 @@ SAVE = vol.Schema({
 })
 DELETE = vol.Schema({vol.Required("entity_id"): cv.entity_id})
 SYNC = DELETE.extend({
+    vol.Optional("state"): dict,
     vol.Optional("on"): cv.boolean,
     vol.Optional("level"): vol.All(_integer, vol.Range(min=1)),
     vol.Optional("color_temp_kelvin"): vol.All(_integer, vol.Range(min=1)),
@@ -107,7 +109,7 @@ def _mapping(hass, data):
 
     try:
         config = virtual.service_config(data, button, remote)
-    except ValueError as exc:
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise error(hass, "virtual_invalid") from exc
     if len(hubs) > 1:
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="mixed_transceivers")
@@ -156,9 +158,14 @@ async def delete(call: ServiceCall) -> None:
 async def sync(call: ServiceCall) -> None:
     device = _device(call.hass, call.data["entity_id"])
     state = {k: v for k, v in call.data.items() if k != "entity_id"}
+    if "state" in state:
+        if len(state) != 1:
+            raise error(call.hass, "virtual_target")
+        await device.sync(state["state"])
+        return
     if "color_temp_kelvin" in state:
-        temp = device.config.get("temperature")
+        temp = virtual.feature(device.config, "color_temp")
         if not temp:
             raise error(call.hass, "virtual_target")
-        state["temp"] = virtual.temperature_level(temp, state.pop("color_temp_kelvin"))
+        state["color_temp"] = virtual.temperature_level(temp, state.pop("color_temp_kelvin"))
     await device.sync(state)

@@ -163,31 +163,35 @@ class Walk:
         await page.wait_for_url("**/rf-remotes/virtual")
         await page.locator(".fab").click()
         await page.wait_for_url("**/virtual/new")
-        editor = page.locator(".virtual-form")
+        editor = page.locator(".virtual-form").first
         field = editor.locator("ha-selector-text input")
         await field.fill(name)
-        # Switch is the default type. The second form has Toggle, On and Off in both languages.
-        power = editor.locator("ha-form").nth(1)
+        await page.locator('[data-add="power"]').click()
+        power = page.locator(".virtual-form").nth(1)
+        choices = power.locator(".feature-choices ha-button")
+        await choices.first.click()  # Remove Toggle and choose separate buttons.
+        await choices.nth(1).click()
         pickers = power.locator("ha-selector-select")
-        for index, command in ((1, "On"), (2, "Off")):
+        for index, command in enumerate(("On", "Off")):
             await pickers.nth(index).click()
             await page.get_by_text(f"Desk › {command}", exact=True).filter(visible=True).last.click()
-        await self.filled("virtual switch", power, [None, "Desk › On", "Desk › Off"])
+        await self.filled("virtual switch", power, ["Desk › On", "Desk › Off"])
         await self.shot("virtual-editor")
         await page.locator(".fab").click()
         await self.until("the switch is saved with both buttons", lambda: ident in self.hub.virtual
-                         and self.hub.virtual[ident].config.get("power") == {"on": "Desk - On", "off": "Desk - Off"})
+                         and self.hub.virtual[ident].config["features"][0]["control"] ==
+                         [{"type": "set", "on": "Desk - On", "off": "Desk - Off"}])
         item = page.locator(".item-head", has_text=name)
         await item.wait_for()
         await item.scroll_into_view_if_needed()
         await self.in_view("the new switch is listed", item)
         await self.shot("virtual-list")
         card = page.locator("ha-card", has=item)
-        switch = card.locator("ha-selector-boolean ha-switch")
+        switch = card.locator("[data-role=power] ha-switch")
         for on, code in ((True, 0xA5170F3A3), (False, 0xA5170B6EE)):
             self.esp.sent.clear()
             await switch.click()
-            await self.until(f"quick control sends the {'On' if on else 'Off'} button", lambda: self.hub.virtual[ident].state.get("on") is on
+            await self.until(f"quick control sends the {'On' if on else 'Off'} button", lambda: self.hub.virtual[ident].state.get("power") is on
                              and [cmd.get("code") for cmd in self.esp.sent] == [code])
         await item.click()
         await page.wait_for_url(f"**/virtual/device/{ident}")
@@ -198,7 +202,42 @@ class Walk:
         await page.go_forward()
         await field.wait_for()
         check("Forward reopens the saved switch", page.url.endswith(f"/virtual/device/{ident}") and await field.input_value() == name, page.url)
-        await self.filled("the saved buttons", power, [None, "Desk › On", "Desk › Off"])
+        await self.filled("the saved buttons", power, ["Desk › On", "Desk › Off"])
+        await page.go_back()
+        await item.wait_for()
+        await self.virtual_light()
+
+    async def virtual_light(self):
+        page = self.page
+        name = f"Studio light {self.n}"
+        ident = await self.hub.async_save_virtual({
+            "name": name, "type": "light", "power": {"toggle": "Fan - Light"},
+            "level": {"mode": "steps", "steps": 10, "up": "Desk - On", "down": "Desk - Off"},
+            "temperature": {"steps": 10, "warmer": "Fan - Power", "colder": "Gate - On",
+                            "cycle": "Blind - Up", "min_kelvin": 3000, "max_kelvin": 6000},
+        })
+        await self.hub.virtual[ident].sync({"power": True, "brightness": 4, "color_temp": 6})
+        await asyncio.sleep(0.8)  # the list is drawn again
+        item = page.locator(".item-head", has_text=name)
+        card = page.locator("ha-card", has=item)
+        await card.scroll_into_view_if_needed()
+        await self.shot("virtual-light-list")
+        await card.locator(".virtual-footer ha-button").click()
+        dialog = page.locator(".modal")
+        await dialog.locator(".feature-row").first.wait_for()
+        await self.shot("virtual-sync")
+        # The controls themselves: the older switch has an invisible input larger than what is seen.
+        boxes = await dialog.locator(".feature-row > span, .feature-actions > *, .feature-range > *, .buttons ha-button").evaluate_all("""
+          els => els.map(el => el.getBoundingClientRect()).filter(r => r.width && r.height)
+            .map(r => [r.left, r.top, r.right, r.bottom])""")
+        overlaps = [(a, b) for i, a in enumerate(boxes) for b in boxes[:i]
+                    if max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])]
+        check("sync fields and buttons do not overlap", len(boxes) >= 5 and not overlaps, boxes)
+        await dialog.locator(".buttons ha-button").first.click()
+        await dialog.wait_for(state="detached")
+        await item.click()
+        await page.locator(".ordered-values").scroll_into_view_if_needed()
+        await self.shot("virtual-light-cycle")
         await page.go_back()
         await item.wait_for()
 

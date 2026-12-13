@@ -55,7 +55,7 @@ function fakeHistory(path, dispatch) {
   };
 }
 
-async function open(tab, { language = "en", data = overview(), answers = {}, prefix = "/rf-remotes", fab = true } = {}) {
+async function open(tab, { language = "en", data = overview(), answers = {}, prefix = "/rf-remotes", native = false, fab = true } = {}) {
   let Panel;
   const calls = [], toasts = [], listeners = new Map();
   const dispatch = (event) => {
@@ -66,7 +66,8 @@ async function open(tab, { language = "en", data = overview(), answers = {}, pre
   };
   const history = fakeHistory(prefix + "/" + tab, dispatch);
   const sandbox = { console, setTimeout, clearTimeout, HTMLElement: Node, CustomEvent: class { constructor(type, o) { Object.assign(this, { type }, o); } },
-    document: { createElement: (x) => new Node(x) }, customElements: { get: (tag) => tag === "ha-fab" && !fab ? undefined : class {}, define: (_, c) => { Panel = c; } },
+    document: { createElement: (x) => new Node(x) }, customElements: { get: (tag) => tag === "rf-remotes-panel" ? Panel :
+      (tag === "ha-fab" && !fab || !native && ["ha-switch", "ha-slider"].includes(tag)) ? undefined : class {}, define: (_, c) => { Panel = c; } },
     history, dispatchEvent: dispatch,
     addEventListener(type, fn, options) {
       if (!listeners.has(type)) listeners.set(type, new Map());
@@ -74,7 +75,8 @@ async function open(tab, { language = "en", data = overview(), answers = {}, pre
     },
     removeEventListener(type, fn) { listeners.get(type)?.delete(fn); } };
   sandbox.window = sandbox;
-  vm.runInNewContext(SOURCE, sandbox);
+  sandbox.URL = URL;
+  vm.runInNewContext(SOURCE.replace("import.meta.url", JSON.stringify("https://example.test/panel.js?v=1")), sandbox);
   const p = new Panel();
   let push;
   p.addEventListener("hass-notification", (e) => toasts.push(e.detail.message));
@@ -142,17 +144,37 @@ test("extended HA fab uses the icon slot and falls back when unavailable", async
   assert.ok(old.find("button", "Save"));
 });
 
-test("the virtual editor changes type, level mode and wrap through HA forms", async () => {
+test("a new panel version reloads only once without registering twice", () => {
+  let registered, reloads = 0, last;
+  const load = (version) => vm.runInNewContext(SOURCE.replace("import.meta.url", JSON.stringify("https://example.test/panel.js?v=" + version)), {
+    HTMLElement: Node, URL, sessionStorage: { getItem: () => last, setItem: (_, v) => { last = v; } },
+    customElements: { get: () => registered, define: (_, panel) => { assert.equal(registered, undefined); registered = panel; } },
+    location: { reload: () => { reloads++; } },
+  });
+  load(1); load(1);
+  assert.equal(reloads, 0);
+  load(2); load(2);
+  assert.equal(reloads, 1);
+});
+
+test("features can be added, combined and removed", async () => {
   const x = await open("virtual/new");
-  formFor(x, "type").type({ name: "Lamp", type: "light", device: "Fan" });
-  formFor(x, "toggle").type({ toggle: "Fan - Light" });
-  formFor(x, "mode").type({ mode: "steps" });
-  const steps = formFor(x, "steps");
-  assert.ok(steps.schema.find((f) => f.name === "wrap").selector.boolean);
-  steps.type({ steps: 4, up: "Fan - Speed", down: "Fan - Old", wrap: true });
-  assert.equal(formFor(x, "down"), undefined);
+  formFor(x, "name").type({ name: "Lamp" });
+  formFor(x, "type").type({ type: "light" });
+  await x.find("ha-button", "Add Power").click();
+  formFor(x, "button").type({ button: "Fan - Light" });
+  await x.find("ha-button", "Add Effect").click();
+  await x.find("ha-icon-button", "Remove Effect").click();
+  await x.find("ha-button", "Add Brightness").click();
+  formFor(x, "levels").type({ levels: 4 });
+  formFor(x, "up").type({ up: "Fan - Speed" });
+  formFor(x, "wrap").type({ wrap: true });
+  assert.equal(formFor(x, "down").schema[0].required, undefined);
   await x.find("ha-fab", "Save").click();
-  assert.deepEqual({ ...x.last("virtual/save").config.level }, { mode: "steps", steps: 4, up: "Fan - Speed", wrap: true });
+  const features = x.last("virtual/save").config.features;
+  assert.equal(features.length, 2);
+  assert.equal(features[1].levels, 4);
+  assert.deepEqual({ ...features[1].control[0] }, { type: "steps", up: "Fan - Speed", wrap: true });
 });
 
 test("a button has its own URL and history preserves the list scroll and HA fields", async () => {
@@ -205,7 +227,7 @@ test("a deep link waits for data and the arrow replaces it with the list", async
 });
 
 test("new and existing virtual devices can be reached with Back, Forward and reload", async () => {
-  const config = { type: "switch", name: "Desk", power: { toggle: "Fan - Light" } };
+  const config = { type: "switch", name: "Desk", features: [powerFeature()] };
   const v = { id: "desk/1", name: config.name, type: config.type, config, state: {} };
   const data = { ...overview(), virtual: [v] };
   const x = await open("virtual", { data });
@@ -474,32 +496,35 @@ test("when the integration does not answer, the page says why", async () => {
   x.p.disconnectedCallback();
 });
 
-for (const [type, fields] of Object.entries({
-  switch: { power: { toggle: "Fan - Light" } },
-  fan: { level: { mode: "direct", buttons: ["Fan - Speed", "Fan - Old"] } },
-  light: { level: { mode: "steps", up: "Fan - Speed", down: "Fan - Old", steps: 3 } },
-  number: { min: -2, max: 8, unit: "°", level: { mode: "steps", up: "Fan - Speed", wrap: true, steps: 5 } },
-  cover: { open: "Fan - Speed", close: "Fan - Old", stop: "Fan - Light", travel_s: 20 },
+function powerFeature() {
+  return { role: "power", kind: "binary", control: [{ type: "toggle", button: "Fan - Light" }] };
+}
+const range = (role) => ({ role, kind: "range", min: 1, max: 5, levels: 5,
+  control: [{ type: "steps", up: "Fan - Speed", down: "Fan - Old" }] });
+const mode = { role: "preset", kind: "mode", options: ["Quiet", "Night"], control: [{ type: "cycle", button: "Fan - Raw", values: ["Quiet", "Night"] }] };
+for (const [type, features] of Object.entries({
+  switch: [powerFeature()],
+  fan: [powerFeature(), range("speed"), mode],
+  light: [powerFeature(), range("brightness")],
+  number: [range("value")],
+  cover: [{ role: "position", kind: "range", control: [{ type: "timed", open: "Fan - Speed", close: "Fan - Old", stop: "Fan - Light", travel_s: 20 }] }],
 })) {
   test("virtual " + type + " opens, syncs without sending and edits", async () => {
-    const config = { type, name: "Example", ...fields };
+    const config = { type, name: "Example", features };
     const v = { id: "example", name: config.name, type, config, state: {} };
     const x = await open("virtual", { data: { ...overview(), virtual: [v] } });
     assert.match(x.page(), /Example.*Unknown/);
-    await x.find("ha-button", "Sync").click();
+    await x.find("ha-button", "Sync…").click();
     assert.match(x.modal(), /actually/);
     await x.find("ha-button", "Sync", x.p._modalEl).click();
     assert.equal(x.last("virtual/set_state").virtual_id, v.id);
     assert.equal(x.last("virtual/send"), undefined);
-    if (type === "switch") {
-      formFor(x, "on").type({ on: true });
-      assert.equal(x.last("virtual/send").state.on, true);
-    }
-    if (config.level || type === "cover") {
-      const field = type === "cover" ? "position" : "level", form = formFor(x, field);
-      assert.equal(form.schema[0].selector.number.mode, "slider");
-      form.type({ [field]: type === "number" ? 3 : 2 });
-      assert.equal(x.last("virtual/send").state[field], type === "number" ? 3 : 2);
+    for (const { role, kind } of features) {
+      const field = formFor(x, role);
+      const value = kind === "binary" ? true : kind === "mode" ? "Night" : 2;
+      if (kind === "range") assert.equal(field.schema[0].selector.number.mode, "slider");
+      field.type({ [role]: value });
+      assert.equal(x.last("virtual/send").state[role], value);
     }
     await x.find("ha-icon-button", "Edit").click();
     assert.ok(formFor(x, "device"));
@@ -507,47 +532,38 @@ for (const [type, fields] of Object.entries({
     const options = x.all().flatMap((n) => n.schema || []).flatMap((f) => f.selector.select?.options || []);
     assert.ok(options.some((o) => o.value === "Fan - Light" && o.label === "Fan › Light"));
     assert.ok(!x.all().some((n) => ["input", "select", "option", "output", "button"].includes(n.tag)));
-    if (type === "fan") await x.find("ha-icon-button", "Move down").click();
     await x.find("ha-fab", "Save").click();
     assert.equal(x.last("virtual/save").replacing_id, v.id);
-    if (type === "fan") assert.equal(x.last("virtual/save").config.level.buttons[0], "Fan - Old");
-    if (type === "light") assert.equal(x.last("virtual/save").config.temperature, undefined);
     x.push({ what: "virtual", data: [{ ...v, broken: true }] });
     assert.match(x.page(), /Missing button/);
     await x.find("ha-fab", "Add virtual device").click();
-    assert.ok(formFor(x, "toggle"));
+    assert.ok(x.find("ha-button", "Add Power"));
   });
 }
 
-test("light temperature uses kelvin for controls and ordered levels in the editor", async () => {
-  const temperature = { warmer: "Fan - Speed", colder: "Fan - Old", cycle: "Fan - Raw", steps: 10,
-    presets: [10, 6, 1], min_kelvin: 2700, max_kelvin: 6500 };
-  const config = { type: "light", name: "Lamp", power: { toggle: "Fan - Light" }, temperature };
-  const v = { id: "lamp", name: config.name, type: "light", config, state: { on: true, temp: 10 } };
-  const x = await open("virtual", { data: { ...overview(), virtual: [v] } });
-  assert.match(x.page(), /6500 K/);
-  const slider = formFor(x, "temp");
-  assert.equal(slider.schema[0].selector.number.mode, "slider");
-  assert.equal(slider.data.temp, 6500);
-  slider.type({ temp: 2700 });
-  assert.equal(x.last("virtual/send").state.temp, 1);
-  await x.find("ha-button", "Sync").click();
-  const sync = [...x.p._modalEl.all()].find((n) => n.schema?.[0].name === "temp");
-  sync.type({ temp: 4600 });
+test("native feature rows and ordered temperature presets", async () => {
+  const temp = { ...range("color_temp"), min: 3000, max: 6000, unit: "K", levels: 10 };
+  temp.control.push({ type: "cycle", button: "Fan - Raw", values: [10, 6, 1] });
+  const config = { type: "light", name: "Lamp", features: [powerFeature(), temp, { ...mode, role: "effect" }] };
+  const v = { id: "lamp", name: config.name, type: "light", config, state: { power: true, color_temp: 10 } };
+  const x = await open("virtual", { native: true, data: { ...overview(), virtual: [v] } });
+  assert.match(x.page(), /6000 K/);
+  for (const tag of ["ha-slider", "ha-switch"]) assert.ok(x.all().some((n) => n.tag === tag));
+  await x.find("ha-button", "Sync…").click();
+  const slider = [...x.p._modalEl.all()].find((n) => n.tag === "ha-slider");
+  slider.value = 6;
+  slider.dispatchEvent({ type: "change", currentTarget: slider });
   await x.find("ha-button", "Sync", x.p._modalEl).click();
-  assert.equal(x.last("virtual/set_state").state.temp, 6);
-  assert.equal(x.calls.filter(([cmd]) => cmd === "virtual/send").length, 1);
+  assert.equal(x.last("virtual/set_state").state.color_temp, 6);
+  assert.equal(x.last("virtual/send"), undefined);
   await x.find("ha-icon-button", "Edit").click();
-  assert.match(x.page(), /Color temperature/);
-  const editor = formFor(x, "warmer");
-  assert.equal(editor.data.presets, "10, 6, 1");
-  assert.equal(editor.data.cycle, "Fan - Raw");
-  assert.equal(editor.schema.find((f) => f.name === "min_kelvin").selector.number.mode, "box");
-  editor.type({ ...editor.data, presets: "10, 5, 1", min_kelvin: 3000 });
+  await x.find("ha-icon-button", "Move down").click();
+  await x.find("ha-icon-button", "Remove level").click();
+  await x.find("ha-button", "Add").click();
+  const inputs = x.all().filter((n) => n.schema?.[0].name === "value" && n.schema[0].selector.number);
+  inputs[2].type({ value: 5 });
   await x.find("ha-fab", "Save").click();
-  const saved = x.last("virtual/save").config.temperature;
-  assert.deepEqual([...saved.presets], [10, 5, 1]);
-  assert.equal(saved.min_kelvin, 3000);
+  assert.deepEqual([...x.last("virtual/save").config.features[1].control[1].values], [10, 1, 5]);
 });
 
 test("every text has its Spanish, with the same values in it", async () => {

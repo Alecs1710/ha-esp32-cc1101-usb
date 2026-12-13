@@ -26,23 +26,24 @@ const ENOUGH = 4; // accepted: one may have been missed
 // The panel's texts are written in English where they are used; this is their Spanish.
 const ES = {
   "Color temperature": "Temperatura de color", "Warmer": "Más cálida", "Colder": "Más fría", "Cycle": "Ciclo",
-  "Temperature levels": "Niveles de temperatura", "Cycle presets": "Preajustes del ciclo",
-  "Warmest (K)": "Más cálida (K)", "Coldest (K)": "Más fría (K)",
-  "Choose Warmer and Colder, Cycle, or all three. Leave the buttons empty to disable temperature control.": "Elige Más cálida y Más fría, Ciclo o los tres. Deja los botones vacíos para desactivar el control de temperatura.",
-  "Levels in cycle order, separated by commas. Leave empty for cold, neutral, warm.": "Niveles en orden de ciclo, separados por comas. Déjalo vacío para fría, neutra y cálida.",
+  "Cycle presets": "Preajustes del ciclo", "Warmest (K)": "Más cálida (K)", "Coldest (K)": "Más fría (K)",
+  "Speed": "Velocidad", "Direction": "Dirección", "Oscillation": "Oscilación", "Preset": "Preajuste",
+  "Brightness": "Brillo", "Effect": "Efecto", "Value": "Valor", "Options": "Opciones",
+  "Forward": "Normal", "Reverse": "Inversa", "Sync…": "Sincronizar…", "Add": "Añadir",
+  "Add {role}": "Añadir {role}", "Remove {role}": "Quitar {role}", "Ignore while off": "Ignorar cuando está apagado",
+  "Controlled by": "Controlado por", "Direct": "Directo", "Separate buttons": "Botones separados",
   "Virtual devices": "Dispositivos virtuales", "Add virtual device": "Añadir dispositivo virtual",
   "State is estimated from what Home Assistant sends and what the ESP32 hears from remotes. If it drifts, use Sync to correct it without sending anything.": "El estado se estima a partir de lo que envía Home Assistant y lo que recibe el ESP32 de los mandos. Si se desvía, usa Sincronizar para corregirlo sin enviar nada.",
   "Add a virtual device using buttons from your remotes.": "Añade un dispositivo virtual con los botones de tus mandos.",
   "Switch": "Interruptor", "Light": "Luz", "Fan": "Ventilador", "Cover": "Persiana", "Number": "Número",
-  "On": "Encender", "Off": "Apagar", "Toggle": "Alternar", "Power": "Encendido", "Unknown": "Desconocido",
-  "Missing button": "Falta un botón", "Edit": "Editar", "Level {i} of {n}": "Nivel {i} de {n}",
+  "On": "Encendido", "Off": "Apagado", "Turn on": "Encender", "Turn off": "Apagar", "Toggle": "Alternar", "Power": "Encendido", "Unknown": "Desconocido",
+  "Missing button": "Falta un botón", "Edit": "Editar",
   "Open": "Abrir", "Stop": "Parar", "It's actually…": "El estado real es…", "Sync": "Sincronizar",
   "Type": "Tipo", "Attach to remote": "Asociar al mando", "Full travel (seconds)": "Recorrido completo (segundos)",
-  "Minimum": "Mínimo", "Maximum": "Máximo", "Unit": "Unidad", "Level control": "Control de nivel",
-  "Position": "Posición", "Level": "Nivel",
-  "One button per level": "Un botón por nivel", "Relative steps": "Pasos relativos",
-  "Order buttons from lowest to highest.": "Ordena los botones de menor a mayor.", "Map speed zero to Off.": "Asigna la velocidad cero a Apagar.",
-  "Level {i}": "Nivel {i}", "Move up": "Subir", "Move down": "Bajar", "Remove level": "Quitar nivel", "Add level": "Añadir nivel",
+  "Minimum": "Mínimo", "Maximum": "Máximo", "Unit": "Unidad",
+  "Position": "Posición",
+  "Relative steps": "Pasos relativos",
+  "Level {i}": "Nivel {i}", "Move up": "Subir", "Move down": "Bajar", "Remove level": "Quitar nivel",
   "Number of levels": "Número de niveles", "Up": "Subir", "Down": "Bajar", "Cycle back to the first level": "Volver al primer nivel al llegar al último",
   "Delay between presses (ms)": "Pausa entre pulsaciones (ms)",
   "Remotes": "Mandos", "Signals": "Señales", "Radio": "Radio",
@@ -154,10 +155,24 @@ const chip = (text, kind = "") => el("span", { class: `chip ${kind}`, text });
 const fmtTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 const STYLE = `
-.virtual-form{display:grid;gap:14px}
-.level-row,.virtual-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.level-row ha-form,.virtual-controls ha-form{flex:1;min-width:120px}
-.virtual-controls{padding:8px 16px 16px}
+.virtual-form,.virtual-controls,.ordered-values{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.virtual-controls{padding:16px}
+.modal .virtual-controls{padding:8px 0}
+.feature-row,.feature-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);align-items:center;gap:16px}
+.feature-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.feature-row>*,.feature-grid>*,.virtual-form ha-form{min-width:0}
+.feature-range,.feature-actions,.feature-head,.virtual-footer,.feature-choices,.level-row{display:flex;align-items:center;gap:8px}
+.feature-choices,.feature-range{flex-wrap:wrap}
+.feature-actions,.virtual-footer{justify-content:flex-end}
+.feature-head{justify-content:space-between;font-size:18px}
+.virtual-footer{padding:0 16px 12px}
+.feature-range ha-slider,.feature-range ha-form,.level-row ha-form{min-width:0;flex:1}
+.feature-range span,.feature-actions span{color:var(--secondary-text-color);font-variant-numeric:tabular-nums}
+.ordered-values ha-button,[data-add]{justify-self:start}
+[data-add]{display:block;width:fit-content;margin-bottom:12px}
+.modal .feature-row{grid-template-columns:minmax(0,1fr);gap:8px}
+.modal .feature-actions{justify-content:flex-start}
+@media(max-width:600px){.feature-row{grid-template-columns:minmax(0,1fr);gap:8px}.feature-actions{justify-content:flex-start}.level-row{gap:0}}
 :host{display:block;height:100vh;height:100dvh;--c-surface:var(--ha-card-background,var(--card-background-color,#fff));--c-outline:var(--outline-color,var(--divider-color));--c-tint:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
 hass-tabs-subpage{height:100%}
 .toolbar-icons{display:flex;align-items:center}
@@ -351,7 +366,7 @@ class RfRemotesPanel extends HTMLElement {
     else if (what === "virtual") {
       this._data.virtual = data;
       if (this._tab === "virtual" && this._editing?.id && !data.some((v) => v.id === this._editing.id)) this._showRoute();
-      else if (this._tab === "virtual" && !this._editing && !this._body?.querySelector?.(".virtual-controls ha-form:active")) this._render();
+      else if (this._tab === "virtual" && !this._editing && !this._body?.querySelector?.(".virtual-controls :active")) this._render();
     }
     else if (what === "status") { this._data.status = data; this._drawStatus(); this._drawBanners(); }
     else if (what === "learning") { this._data.learning = data; if (this._learn?.listening) this._drawLearn(); }
@@ -583,76 +598,93 @@ class RfRemotesPanel extends HTMLElement {
   _virtualTypes() {
     return { switch: t("Switch"), light: t("Light"), fan: t("Fan"), cover: t("Cover"), number: t("Number") };
   }
+  _roles(type) {
+    return { switch: ["power"], fan: ["power", "speed", "direction", "oscillation", "preset"],
+      light: ["power", "brightness", "color_temp", "effect"], cover: ["position"], number: ["value"] }[type];
+  }
+  _roleLabel(role) {
+    return { power: t("Power"), speed: t("Speed"), direction: t("Direction"), oscillation: t("Oscillation"),
+      preset: t("Preset"), brightness: t("Brightness"), color_temp: t("Color temperature"),
+      effect: t("Effect"), position: t("Position"), value: t("Value") }[role];
+  }
+  _rangeText(f, value) {
+    if (f.role === "position") return Math.round(value) + "%";
+    const mapped = f.min + (value - 1) * (f.max - f.min) / Math.max(1, f.levels - 1);
+    return Number(mapped.toFixed(f.role === "color_temp" ? 0 : 4)) + (f.unit ? " " + f.unit : "");
+  }
   _virtualPage() {
     const devices = this._data.virtual || [];
     return [this._virtualHelp(), !devices.length && this._alert("info", t("Add a virtual device using buttons from your remotes.")),
       ...devices.map((v) => {
-        const { config: c, state: s } = v;
-        const n = c.level?.steps ?? c.level?.buttons?.length;
         const labels = [];
-        if (s.on != null) labels.push(s.on ? t("On") : t("Off"));
-        if (s.position != null) labels.push((s.moving === 1 ? "↑ " : s.moving === -1 ? "↓ " : "") + Math.round(s.position) + "%");
-        if (s.level != null) labels.push(this._levelLabel(c, s.level, n));
-        if (s.temp != null && c.temperature) labels.push(this._kelvin(c.temperature, s.temp) + " K");
+        if (v.state.power != null) labels.push(v.state.power ? t("On") : t("Off"));
+        for (const f of v.config.features) {
+          const value = v.state[f.role];
+          if (value != null && f.kind === "range") labels.push(this._rangeText(f, value));
+          if (value != null && f.kind === "mode") labels.push(value);
+        }
         const edit = () => this._editVirtual(v);
         return el("ha-card", {}, this._item({ icon: MDI[v.type], head: v.name, onclick: edit,
           sub: [this._virtualTypes()[v.type], chip(labels.join(" · ") || t("Unknown")), v.broken && chip(t("Missing button"), "warn")],
           end: this._icon(MDI.edit, t("Edit"), edit) }),
-          !v.broken && this._virtualControls(v, false));
+          !v.broken && this._virtualControls(v),
+          !v.broken && el("div", { class: "virtual-footer" },
+            el("ha-button", { appearance: "plain", onclick: () => this._syncVirtual(v) }, t("Sync…"))));
       })];
   }
-  _levelLabel(c, level, n) {
-    if (c.type !== "number") return t("Level {i} of {n}", { i: level, n });
-    const value = c.min + (level - 1) * (c.max - c.min) / (n - 1);
-    return value.toLocaleString(undefined, { maximumFractionDigits: 6 }) + " " + (c.unit || "");
-  }
-  _kelvin(temp, level) {
-    const { min_kelvin: min = 2700, max_kelvin: max = 6500, steps } = temp;
-    return Math.round(min + (level - 1) * (max - min) / (steps - 1));
-  }
-  _virtualControls(v, sync) {
-    const { config: c, state: s } = v, power = c.power || {}, controls = [], draft = {};
-    const submit = (state) => this._do(() => this.ws(sync ? "virtual/set_state" : "virtual/send", { virtual_id: v.id, state }));
-    const action = (label, state) => el("ha-button", { size: "s", onclick: () => submit(state) }, label);
-    const control = (name, label, selector, initial, convert = (x) => x) => {
-      draft[name] = convert(initial);
-      controls.push(this._form([{ name, label, selector, required: true }], { [name]: initial }, async (values) => {
-        if (values[name] == null) return;
-        draft[name] = convert(values[name]);
-        if (!sync && !await submit({ [name]: draft[name] })) this._render();
-      }));
+  _syncVirtual(v) {
+    const draft = {};
+    const save = async () => {
+      if (await this._do(() => this.ws("virtual/set_state", { virtual_id: v.id, state: draft }))) this._closeModal();
     };
-    if (c.type === "cover") {
-      if (!sync) controls.push(action(t("Open"), { position: 100 }), action(t("Close"), { position: 0 }), c.stop && action(t("Stop"), { stop: true }));
-      if (sync || (c.travel_s && c.stop)) {
-        const step = c.travel_s && c.stop ? 1 : 100;
-        control("position", t("Position"), { number: { mode: "slider", min: 0, max: 100, step, unit_of_measurement: "%" } }, Math.round(s.position ?? 0));
-      }
-    } else if (c.type !== "number") {
-      if (sync || power.toggle || (power.off && (power.on || c.level))) {
-        control("on", t("Power"), { boolean: {} }, !!s.on);
-      } else if (power.off) controls.push(action(t("Off"), { on: false }));
-      else controls.push(action(t("On"), { on: true }));
+    this._modal(t("It's actually…"), el("p", { text: v.name }), this._virtualControls(v, draft),
+      el("div", { class: "buttons" }, this._cancel(), el("ha-button", { onclick: save }, t("Sync"))));
+  }
+  _virtualControls(v, draft) {
+    const change = (role, value) => {
+      if (draft) draft[role] = value;
+      else this._do(() => this.ws("virtual/send", { virtual_id: v.id, state: { [role]: value } }));
+    };
+    return el("div", { class: "virtual-controls" }, v.config.features.map((f) => {
+      const { role, kind } = f;
+      const value = v.state[role] ?? (kind === "mode" ? f.options[0] : role === "direction" ? "forward"
+        : kind === "binary" ? false : role === "position" ? 0 : 1);
+      if (draft) draft[role] = value;
+      const label = this._roleLabel(role);
+      return el("div", { class: "feature-row", "data-role": role }, el("span", { text: label }),
+        this._featureInput(f, value, (next) => change(role, next), draft ? null : () => change("stop", true)));
+    }));
+  }
+  _featureInput(f, value, change, stop) {
+    const { role, kind } = f, label = this._roleLabel(role);
+    const fallback = (selector, initial, update) =>
+      this._form([{ name: role, label: "", selector }], { [role]: initial }, (data) => {
+        if (data[role] != null && data[role] !== initial) { initial = data[role]; update(initial); }
+      });
+    if (kind === "binary") {
+      const direction = role === "direction", checked = direction ? value === "reverse" : value;
+      const update = (on) => change(direction ? (on ? "reverse" : "forward") : on);
+      const text = direction && el("span", { text: checked ? t("Reverse") : t("Forward") });
+      const toggle = (on) => {
+        if (direction) text.textContent = on ? t("Reverse") : t("Forward");
+        update(on);
+      };
+      return el("div", { class: "feature-actions" }, text, customElements.get("ha-switch")
+        ? el("ha-switch", { "aria-label": label, ".checked": checked, onchange: (e) => toggle(e.currentTarget.checked) })
+        : fallback({ boolean: {} }, checked, toggle));
     }
-    if (c.level) {
-      const n = c.level.steps ?? c.level.buttons.length, level = s.level ?? 1;
-      if (c.type === "number") {
-        const step = (c.max - c.min) / (n - 1);
-        control("level", t("Level"), { number: { mode: "slider", min: c.min, max: c.max, step, unit_of_measurement: c.unit } },
-          c.min + (level - 1) * step, (value) => 1 + Math.round((value - c.min) / step));
-      } else if (n > 1) {
-        control("level", t("Level"), { number: { mode: "slider", min: 1, max: n, step: 1 } }, level);
-      } else draft.level = 1;
-    }
-    if (c.temperature) {
-      const { min_kelvin: min = 2700, max_kelvin: max = 6500, steps } = c.temperature;
-      control("temp", t("Color temperature"), { number: { mode: "slider", min, max, step: 1, unit_of_measurement: "K" } },
-        this._kelvin(c.temperature, s.temp ?? 1), (value) => 1 + Math.round((value - min) * (steps - 1) / (max - min)));
-    }
-    if (sync) controls.push(this._cancel(), el("ha-button", { onclick: async () => { if (await submit(draft)) this._closeModal(); } }, t("Sync")));
-    else controls.push(el("ha-button", { appearance: "plain", onclick: () =>
-      this._modal(t("It's actually…"), el("p", { text: v.name }), this._virtualControls(v, true)) }, t("Sync")));
-    return el("div", { class: "buttons virtual-controls" }, controls);
+    if (kind === "mode") return fallback({ select: { mode: "dropdown", options: f.options } }, value, change);
+    const position = role === "position", timed = position && f.control[0];
+    const min = position ? 0 : 1, max = position ? 100 : f.levels;
+    const step = position && !(timed.stop && timed.travel_s) ? 100 : 1;
+    const output = el("span", { text: this._rangeText(f, value) });
+    const display = (n) => { output.textContent = this._rangeText(f, n); };
+    const slider = customElements.get("ha-slider")
+      ? el("ha-slider", { "aria-label": label, ".min": min, ".max": max, ".step": step, ".value": Math.round(value),
+        ".labeled": true, oninput: (e) => display(Number(e.currentTarget.value)), onchange: (e) => change(Number(e.currentTarget.value)) })
+      : fallback({ number: { mode: "slider", min, max, step } }, Math.round(value), (n) => { display(n); change(n); });
+    return el("div", { class: "feature-range" }, slider, output, stop && timed.stop &&
+      el("ha-button", { appearance: "plain", onclick: stop }, t("Stop")));
   }
   _editVirtual(v) {
     this._navigate(v ? "virtual/device/" + encodeURIComponent(v.id) : "virtual/new");
@@ -661,12 +693,6 @@ class RfRemotesPanel extends HTMLElement {
     const { id, draft } = this._editing;
     // Deleted optional buttons appear as blank choices. Saving accepts leaving them unmapped.
     const config = JSON.parse(JSON.stringify(draft, (key, value) => value === null ? undefined : value));
-    const temp = config.temperature;
-    if (temp) {
-      if (!temp.warmer && !temp.colder && !temp.cycle) delete config.temperature;
-      else if (!temp.cycle) delete temp.presets;
-      else if (typeof temp.presets === "string") temp.presets = temp.presets.split(",").map(Number);
-    }
     const values = { config, ...(id ? { replacing_id: id } : {}) };
     if (await this._do(() => this.ws("virtual/save", values), t("Saved."), this._notSaved) && this._editing?.draft === draft) this._backToList();
   }
@@ -678,94 +704,145 @@ class RfRemotesPanel extends HTMLElement {
   }
   _virtualEditor() {
     const c = this._editing.draft, devices = this._data.devices;
-    const buttons = devices.flatMap((d) => d.buttons.map((b) => ({ value: b.key, label: d.name + " › " + b.name })));
-    const select = (name, label, options = buttons, required = false) =>
-      ({ name, label, required, selector: { select: { mode: "dropdown", options } } });
-    const box = (name, label, limits = {}) => ({ name, label, selector: { number: { mode: "box", ...limits } } });
-    // Each form edits only its own fields. Keep nested mappings out of ha-form's flat data.
-    const group = (target, schema, changed) => {
-      const data = {};
-      for (const { name } of schema) if (target[name] != null) data[name] = target[name];
-      return this._form(schema, data, (values) => {
-        for (const { name } of schema) {
-          if (values[name] == null || values[name] === "") delete target[name];
-          else target[name] = values[name];
-        }
+    c.features ??= [];
+    const type = c.type;
+    const field = (obj, name, label, selector, changed) => {
+      const data = obj[name] == null ? {} : { [name]: obj[name] };
+      return this._form([{ name, label, selector }], data, (values) => {
+        if (values[name] == null || values[name] === "") delete obj[name];
+        else obj[name] = values[name];
         changed?.();
       });
     };
-    const type = c.type;
-    const fields = [group(c, [
-      { name: "name", label: t("Name"), required: true, selector: { text: {} } },
-      select("type", t("Type"), Object.entries(this._virtualTypes()).map(([value, label]) => ({ value, label })), true),
-      select("device", t("Attach to remote"), devices.map((d) => ({ value: d.name, label: d.name }))),
-    ], () => {
-      if (c.type === type) return;
-      this._editing.draft = { name: c.name, type: c.type, delay_ms: c.delay_ms, ...(c.device ? { device: c.device } : {}) };
-      this._render();
-    })];
-    if (type === "cover") {
-      fields.push(group(c, [select("open", t("Open")), select("close", t("Close")), select("stop", t("Stop")),
-        box("travel_s", t("Full travel (seconds)"), { min: 0.01, step: 0.01 })]));
-    } else if (type === "number") {
-      c.min ??= 0; c.max ??= 100;
-      fields.push(group(c, [box("min", t("Minimum"), { step: "any" }), box("max", t("Maximum"), { step: "any" }),
-        { name: "unit", label: t("Unit"), selector: { text: {} } }]));
-      c.level ??= { mode: "direct", buttons: ["", ""] };
-    } else {
-      c.power ??= {};
-      fields.push(group(c.power, [select("toggle", t("Toggle")), select("on", t("On")), select("off", t("Off"))]));
-    }
-    if (["number", "fan", "light"].includes(type)) {
-      const modes = [{ value: "direct", label: t("One button per level") }, { value: "steps", label: t("Relative steps") }];
-      const mode = { mode: c.level?.mode };
-      fields.push(group(mode, [select("mode", t("Level control"), modes, type === "number")], () => {
-        if (mode.mode === c.level?.mode) return;
-        if (!mode.mode) delete c.level;
-        else c.level = mode.mode === "direct" ? { mode: "direct", buttons: ["", ""] } : { mode: "steps", steps: 3, wrap: false };
-        this._render();
-      }));
-      const l = c.level;
-      if (l?.mode === "direct") {
-        const move = (i, offset) => { l.buttons.splice(i + offset, 0, l.buttons.splice(i, 1)[0]); this._render(); };
-        fields.push(el("p", { text: t("Order buttons from lowest to highest.") }));
-        if (type === "fan") fields.push(el("p", { text: t("Map speed zero to Off.") }));
-        l.buttons.forEach((key, i) => fields.push(el("div", { class: "level-row" },
-          this._form([select("button", t("Level {i}", { i: i + 1 }), buttons, true)], key ? { button: key } : {},
-            (v) => { l.buttons[i] = v.button || ""; }),
-          i > 0 && this._icon(MDI.sent, t("Move up"), () => move(i, -1)),
-          i + 1 < l.buttons.length && this._icon(MDI.received, t("Move down"), () => move(i, 1)),
-          this._icon(MDI.delete, t("Remove level"), () => { l.buttons.splice(i, 1); this._render(); }))));
-        fields.push(el("ha-button", { onclick: () => { l.buttons.push(""); this._render(); } }, t("Add level")));
-      } else if (l) {
-        const wrap = !!l.wrap;
-        const schema = [box("steps", t("Number of levels"), { min: 1, step: 1 }), select("up", t("Up")),
-          { name: "wrap", label: t("Cycle back to the first level"), selector: { boolean: {} } }];
-        if (!wrap) schema.push(select("down", t("Down")));
-        fields.push(group(l, schema, () => {
-          if (wrap === !!l.wrap) return;
-          if (l.wrap) delete l.down;
+    const buttons = devices.flatMap((d) => d.buttons.map((b) => ({ value: b.key, label: d.name + " › " + b.name })));
+    const select = (obj, name, label, options = buttons, changed) =>
+      field(obj, name, label, { select: { mode: "dropdown", options } }, changed);
+    const box = (obj, name, label, limits = {}, changed) =>
+      field(obj, name, label, { number: { mode: "box", ...limits } }, changed);
+    const card = (...children) => el("ha-card", {}, el("div", { class: "card-content virtual-form" }, children));
+    const top = card(field(c, "name", t("Name"), { text: {} }),
+      el("div", { class: "feature-grid" },
+        select(c, "type", t("Type"), Object.entries(this._virtualTypes()).map(([value, label]) => ({ value, label })), () => {
+          if (!c.type) c.type = type; // cleared: there is always one
+          else if (c.type !== type) c.features = [];
           this._render();
-        }));
+        }),
+        select(c, "device", t("Attach to remote"), devices.map((d) => ({ value: d.name, label: d.name }))),
+        box(c, "delay_ms", t("Delay between presses (ms)"), { min: 0, step: 1 })));
+    const cards = this._roles(type).map((role) => {
+      const f = c.features.find((item) => item.role === role), label = this._roleLabel(role);
+      if (!f) return el("ha-button", { appearance: "plain", "data-add": role,
+        onclick: () => { c.features.push(this._newFeature(role)); this._render(); } }, t("Add {role}", { role: label }));
+      return card(el("div", { class: "feature-head" }, el("strong", { text: label }),
+        this._icon(MDI.delete, t("Remove {role}", { role: label }), () => {
+          c.features.splice(c.features.indexOf(f), 1);
+          this._render();
+        })), ...this._featureEditor(f, { field, select, box }));
+    });
+    return [this._virtualHelp(), top, ...cards];
+  }
+  _newFeature(role) {
+    const kind = ["power", "direction", "oscillation"].includes(role) ? "binary"
+      : ["effect", "preset"].includes(role) ? "mode" : "range";
+    const f = { id: role, role, kind, ignore_when_off: ["brightness", "color_temp", "effect"].includes(role), control: [] };
+    if (kind === "mode") f.options = [];
+    if (kind === "range") {
+      f.levels = role === "speed" ? 6 : 10;
+      if (role === "color_temp") Object.assign(f, { min: 2700, max: 6500, unit: "K" });
+      if (role === "value") Object.assign(f, { min: 0, max: 100 });
+    }
+    const type = kind === "binary" ? "toggle" : role === "position" ? "timed" : role === "speed" || kind === "mode" ? "direct" : "steps";
+    f.control.push(this._newControl(f, type));
+    return f;
+  }
+  _newControl(f, type) {
+    if (type === "direct") return { type, buttons: {} };
+    if (type !== "cycle") return { type };
+    const n = f.levels;
+    return { type, values: f.options ? [...f.options] : n > 2 ? [n, Math.round((n + 1) / 2), 1] : [n, 1] };
+  }
+  _featureEditor(f, fields) {
+    const { field, select, box } = fields, { role, kind } = f;
+    const temp = role === "color_temp", rows = [];
+    if (role === "position") {
+      const c = f.control[0];
+      return [select(c, "open", t("Open")), select(c, "close", t("Close")), select(c, "stop", t("Stop")),
+        box(c, "travel_s", t("Full travel (seconds)"), { min: 0.1, step: 0.1 })];
+    }
+    if (kind === "range") {
+      const size = box(f, "levels", t("Number of levels"), { min: 2, max: 10000, step: 1 });
+      // Rebuild dependent rows after typing, without replacing the input between digits.
+      size.addEventListener("focusout", () => {
+        if (f.levels !== previous && f.levels > 0) {
+          if (f.max === previous && f.min === 1) f.max = f.levels;
+          this._trimDirect(f);
+          this._render();
+        }
+      });
+      const previous = f.levels;
+      rows.push(el("div", { class: "feature-grid" }, size,
+        box(f, "min", temp ? t("Warmest (K)") : t("Minimum")),
+        box(f, "max", temp ? t("Coldest (K)") : t("Maximum")),
+        !temp && field(f, "unit", t("Unit"), { text: {} })));
+    }
+    if (kind === "mode") rows.push(this._orderedValues(f.options, t("Options"), null, fields, () => {
+      this._trimDirect(f);
+      for (const c of f.control) if (c.type === "cycle") c.values = [...f.options];
+    }));
+    if (!["power", "value"].includes(role))
+      rows.push(field(f, "ignore_when_off", t("Ignore while off"), { boolean: {} }));
+    const labels = { toggle: t("Toggle"), set: t("Separate buttons"), direct: t("Direct"),
+      steps: t("Relative steps"), cycle: t("Cycle") };
+    const choices = kind === "binary" ? ["toggle", "set"] : kind === "mode" ? ["direct", "cycle"] : ["direct", "steps", "cycle"];
+    rows.push(el("div", { class: "feature-choices" }, el("span", { text: t("Controlled by") }), choices.map((type) => {
+      const existing = f.control.find((c) => c.type === type);
+      return el("ha-button", { size: "s", appearance: existing ? "filled" : "outlined", "aria-pressed": String(!!existing),
+        onclick: () => {
+          if (existing) f.control.splice(f.control.indexOf(existing), 1);
+          else f.control.push(this._newControl(f, type));
+          this._render();
+        } }, labels[type]);
+    })));
+    for (const c of f.control) {
+      if (c.type === "toggle") rows.push(select(c, "button", t("Toggle")));
+      if (c.type === "set") rows.push(...(role === "direction"
+        ? [select(c, "forward", t("Forward")), select(c, "reverse", t("Reverse"))]
+        : [select(c, "on", t("Turn on")), select(c, "off", t("Turn off"))]));
+      if (c.type === "steps") rows.push(select(c, "up", temp ? t("Colder") : t("Up")),
+        select(c, "down", temp ? t("Warmer") : t("Down")),
+        field(c, "wrap", t("Cycle back to the first level"), { boolean: {} }));
+      if (c.type === "direct") {
+        const keys = f.options ?? Array.from({ length: Math.min(f.levels, 10000) }, (_, i) => String(i + 1));
+        for (const key of keys) rows.push(select(c.buttons, key, f.options ? key : t("Level {i}", { i: key })));
+      }
+      if (c.type === "cycle") {
+        rows.push(select(c, "button", t("Cycle")));
+        if (!f.options) rows.push(this._orderedValues(c.values, t("Cycle presets"), f.levels, fields));
       }
     }
-    if (type === "light") {
-      const temp = c.temperature ??= { steps: 10 };
-      temp.min_kelvin ??= 2700;
-      temp.max_kelvin ??= 6500;
-      if (Array.isArray(temp.presets)) temp.presets = temp.presets.join(", ");
-      fields.push(el("h3", { text: t("Color temperature") }),
-        el("p", { class: "hint", text: t("Choose Warmer and Colder, Cycle, or all three. Leave the buttons empty to disable temperature control.") }),
-        group(temp, [
-          select("warmer", t("Warmer")), select("colder", t("Colder")), select("cycle", t("Cycle")),
-          box("steps", t("Temperature levels"), { min: 2, step: 1 }),
-          { name: "presets", label: t("Cycle presets"), selector: { text: {} },
-            helper: t("Levels in cycle order, separated by commas. Leave empty for cold, neutral, warm.") },
-          box("min_kelvin", t("Warmest (K)"), { min: 1, step: 1 }), box("max_kelvin", t("Coldest (K)"), { min: 1, step: 1 }),
-        ]));
+    return rows;
+  }
+  _trimDirect(f) {
+    for (const c of f.control) if (c.type === "direct") {
+      for (const key of Object.keys(c.buttons))
+        if (f.options ? !f.options.includes(key) : Number(key) > f.levels) delete c.buttons[key];
     }
-    fields.push(group(c, [box("delay_ms", t("Delay between presses (ms)"), { min: 0, step: 1 })]));
-    return [this._virtualHelp(), el("ha-card", {}, el("div", { class: "card-content virtual-form" }, fields))];
+  }
+  _orderedValues(values, label, max, { field, box }, changed = () => {}) {
+    const refresh = () => { changed(); this._render(); };
+    const move = (i, offset) => { values.splice(i + offset, 0, values.splice(i, 1)[0]); refresh(); };
+    const rows = values.map((value, i) => {
+      const data = { value }, update = () => { values[i] = data.value; };
+      const input = max ? box(data, "value", String(i + 1), { min: 1, max, step: 1 }, update)
+        : field(data, "value", String(i + 1), { text: {} }, update);
+      if (!max) input.addEventListener("focusout", () => { if (value !== data.value) refresh(); });
+      return el("div", { class: "level-row" }, input,
+        i > 0 && this._icon(MDI.sent, t("Move up"), () => move(i, -1)),
+        i + 1 < values.length && this._icon(MDI.received, t("Move down"), () => move(i, 1)),
+        this._icon(MDI.delete, t("Remove level"), () => { values.splice(i, 1); refresh(); }));
+    });
+    return el("div", { class: "ordered-values" }, el("strong", { text: label }), rows,
+      el("ha-button", { appearance: "plain", onclick: () => { values.push(max ? 1 : ""); refresh(); } }, t("Add")));
   }
 
   // ---------------------------------------------------------------- one button
@@ -1025,4 +1102,13 @@ class RfRemotesPanel extends HTMLElement {
   }
 }
 
-customElements.define("rf-remotes-panel", RfRemotesPanel);
+// Home Assistant may load the new module alongside the previous release.
+const version = new URL(import.meta.url).searchParams.get("v");
+const registered = customElements.get("rf-remotes-panel");
+if (!registered) {
+  RfRemotesPanel.rfVersion = version;
+  customElements.define("rf-remotes-panel", RfRemotesPanel);
+} else if (registered.rfVersion !== version && sessionStorage.getItem("rf-panel-reload") !== version) {
+  sessionStorage.setItem("rf-panel-reload", version);
+  location.reload();
+}
