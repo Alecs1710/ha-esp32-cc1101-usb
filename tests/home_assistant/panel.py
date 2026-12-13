@@ -286,7 +286,9 @@ class Walk:
         await cards.last.locator("ha-button").first.click()
         await modal.locator("ha-form").wait_for()
         await self.shot("export")
-        await modal.locator("ha-form ha-formfield, ha-form ha-radio-option").nth(1).click()
+        about = await modal.locator(".hint").inner_text()
+        await modal.locator("ha-form ha-radio, ha-form ha-radio-option").nth(1).click()
+        check("the choice is explained", await modal.locator(".hint").inner_text() != about, about)
         async with page.expect_download() as download:
             await modal.locator(".buttons ha-button").last.click()
         file = await download.value
