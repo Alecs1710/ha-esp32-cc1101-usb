@@ -1,0 +1,195 @@
+"""Uses the sidebar panel in Chrome, in a real Home Assistant with a simulated transceiver (run.py), on a computer and a
+phone, light and dark, in English and Spanish. Linux, with homeassistant, playwright and Chrome installed:
+python tests/home_assistant/panel.py <folder for the screenshots>
+"""
+
+import asyncio
+import json
+import pathlib
+import sys
+import time
+import traceback
+
+from playwright.async_api import async_playwright
+
+from esp32 import changing
+from run import DOMAIN, ENTRY, URL, Browser, check, main
+
+SHOTS = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "screenshots")
+ELEMENTS = ["hass-tabs-subpage", "ha-form", "ha-card", "ha-button", "ha-icon-button", "ha-alert", "ha-svg-icon"]
+DESKTOP, PHONE = {"width": 1100, "height": 800}, {"width": 390, "height": 844}
+LOOKS = [("desktop-light-en", DESKTOP, "light", "en-US"), ("phone-dark-es", PHONE, "dark", "es-ES"),
+         ("desktop-dark-es", DESKTOP, "dark", "es-ES"), ("phone-light-en", PHONE, "light", "en-US")]
+
+
+class Walk:
+    """One walk through the whole panel. The buttons are found by their place, as their texts depend on the language."""
+
+    def __init__(self, hass, esp, page, n, look):
+        self.hass, self.hub, self.esp, self.page, self.n, self.look, self.shots = hass, hass.data[DOMAIN][ENTRY], esp, page, n, look, 0
+
+    async def shot(self, name):
+        await asyncio.sleep(0.6)  # opening and closing is animated
+        self.shots += 1
+        await self.page.screenshot(path=SHOTS / f"{self.look}-{self.shots:02}-{name}.png")
+
+    async def until(self, what, ok):
+        for _ in range(50):
+            if ok():
+                break
+            await asyncio.sleep(0.1)
+        check(what, ok())
+
+    async def filled(self, what, form, values):
+        """The form has these fields, and they can be seen. A value of None is an empty field."""
+        await asyncio.sleep(0.5)
+        fields = await form.locator("ha-selector").evaluate_all("""(all) => all.map((e) => {
+          const text = (n) => [n.shadowRoot, ...n.childNodes].filter(Boolean).map((k) => k.nodeType === 3 ? k.data : k.localName === "style" ? "" : k.localName === "input" ? k.value : text(k)).join(" ");
+          return { height: e.getBoundingClientRect().height, text: text(e).replace(/\\s+/g, " ").trim() }; })""")
+        ok = len(fields) == len(values) and all(f["height"] >= 30 and f["text"] and (v is None or str(v) in f["text"]) for f, v in zip(fields, values))
+        check(f"{what}: the form shows its fields", ok, fields)
+
+    async def choose(self, form, text):
+        """Types another value in a list that allows it."""
+        await form.locator("ha-selector-select").first.click()
+        await asyncio.sleep(0.6)
+        await self.page.keyboard.type(text)
+        await self.shot("choose")
+        await self.page.keyboard.press("Enter")
+        await asyncio.sleep(0.6)
+
+    async def remotes(self):
+        page = self.page
+        await page.goto(URL + "/rf-remotes")
+        await page.locator(".item").first.wait_for()
+        missing = await page.evaluate("(all) => all.filter((x) => !customElements.get(x))", ELEMENTS)
+        check("Home Assistant's elements are there", not missing, missing)
+        tabs = page.locator("hass-tabs-subpage #tabbar ha-tab, hass-tabs-subpage #tabbar ha-tab-group-tab")
+        check("three tabs", await tabs.count() == 3 and all([await tabs.nth(i).is_visible() for i in range(3)]), await tabs.count())
+        check("the open one is marked", await tabs.first.evaluate("(e) => !!e.active"))
+        await self.shot("remotes")
+        self.esp.hear(0xA5170F3A3, bits=36, protocol=13, pulse=300)
+        await page.locator(".item.heard", has_text="On").wait_for()
+        await page.screenshot(path=SHOTS / f"{self.look}-heard.png")
+        self.esp.sent.clear()
+        await page.locator(".item", has_text="0x5A3C4F43").locator("ha-button").click()
+        await self.until("Send sends", lambda: [c.get("code") for c in self.esp.sent] == [0x5A3C4F43])
+        await self.shot("sent")
+
+    async def learn(self):
+        page, modal = self.page, self.page.locator(".modal")
+        self.device, self.name = f"Lamp {self.n}", "Bright"
+        await page.locator(".fab").click()
+        await self.filled("learning", modal.locator("ha-form"), [None, None])
+        await self.shot("learn-names")
+        await self.choose(modal, self.device)
+        await modal.locator("ha-selector-text input").fill(self.name)
+        await self.filled("learning", modal.locator("ha-form"), [self.device, self.name])
+        await self.shot("learn-names-filled")
+        await modal.locator(".buttons ha-button").last.click()
+        await modal.locator(".presses").wait_for()
+        await self.shot("learn-listening")
+        for press in range(5):
+            for _ in range(4):
+                self.esp.hear(changing(press, 0x6B1D70 + 0x11 * self.n, 5))
+                await asyncio.sleep(0.1)
+            await asyncio.sleep(0.6)
+        check("the presses are shown", await modal.locator(".presses i.on").count() == 5)
+        await self.shot("learn-heard")
+        await modal.locator(".buttons ha-button").last.click()
+        await modal.locator(".presses").wait_for(state="detached")
+        await self.until("it is saved", lambda: f"{self.device} - {self.name}" in self.hub.saved)
+        await self.shot("learn-saved")
+        await modal.locator(".buttons ha-button").last.click()
+        await modal.wait_for(state="detached")
+
+    async def button(self):
+        page = self.page
+        await page.locator("ha-card", has=page.get_by_role("heading", name=self.device)).locator(".item").click()
+        await self.filled("a button's page", page.locator("ha-form"), [self.name, self.device, None])
+        await self.shot("button")
+        await page.locator("ha-selector-text input").fill("Dim")
+        await page.locator("ha-selector-number input").last.fill("4")
+        await page.locator(".fab").click()
+        await self.until("its changes are saved", lambda: self.hub.saved.get(f"{self.device} - Dim", {}).get("repeats") == 4)
+        await page.locator(".item", has_text="Dim").first.wait_for()
+        await page.locator(".item", has_text="0x5A3C4F43").click()
+        await page.locator("ha-form").wait_for()
+        await self.shot("button-one-code")
+        await page.locator("hass-tabs-subpage ha-icon-button-arrow-prev").click()
+        await page.locator(".item").first.wait_for()
+
+    async def tab(self, n):
+        await self.page.locator("hass-tabs-subpage #tabbar a").nth(n).click()
+
+    async def signals(self):
+        page, modal = self.page, self.page.locator(".modal")
+        await self.tab(1)
+        await page.locator(".item").first.wait_for()
+        code = 0xABC00 + self.n
+        self.esp.hear(code, bits=24)
+        await page.locator(".item", has_text=f"0x{code:06X}").click(trial=True)
+        await self.shot("signals")
+        await page.locator(".item", has_text=f"0x{code:06X}").click()
+        await self.filled("a signal", modal.locator("ha-form"), [None, None])
+        await self.shot("signal")
+        await self.choose(modal, "Door")
+        await modal.locator("ha-selector-text input").fill(f"Bell {self.n}")
+        await modal.locator(".buttons ha-button").last.click()
+        await self.until("it is saved as a button", lambda: self.hub.saved.get(f"Door - Bell {self.n}", {}).get("code") == code)
+        await modal.wait_for(state="detached")
+
+    async def radio(self):
+        page, modal, options = self.page, self.page.locator(".modal"), self.hub.entry.options
+        await self.tab(2)
+        form = page.locator("ha-form")
+        await form.wait_for()
+        await self.filled("radio", form, [self.esp.ports[0], "433.92", "ASK", 10, options.get("repeats", 6), -75, 1, 650, None])
+        await self.shot("radio")
+        cards = page.locator("ha-card")
+        await cards.last.scroll_into_view_if_needed()
+        await self.shot("radio-bottom")
+        await form.locator("ha-selector").nth(4).locator("input").fill(str(11 + self.n))
+        await cards.nth(1).locator(".actions ha-button").click()
+        await self.until("the settings are saved", lambda: self.hub.entry.options.get("repeats") == 11 + self.n)
+        await cards.last.locator("ha-button").last.click()
+        await self.filled("importing", modal.locator("ha-form"), [None])
+        await self.shot("import")
+        export = {"name": "rf-remotes.json", "mimeType": "application/json", "buffer": self.hub.export().encode()}
+        await modal.locator("input[type=file]").set_input_files(export)
+        await modal.locator(".buttons ha-button").last.click()
+        await modal.wait_for(state="detached")
+        await self.shot("imported")
+
+
+async def scenario(hass, esp):
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    refresh, access = await Browser(hass).log_in()
+    tokens = {"hassUrl": URL, "clientId": URL + "/", "access_token": access, "refresh_token": refresh, "token_type": "Bearer", "expires_in": 1800, "expires": (time.time() + 1800) * 1000}
+    async with async_playwright() as playwright:
+        chrome = await playwright.chromium.launch(channel="chrome")
+        for n, (look, size, scheme, language) in enumerate(LOOKS):
+            print(look)
+            context = await chrome.new_context(viewport=size, color_scheme=scheme, locale=language, has_touch=size is PHONE, service_workers="block")
+            context.set_default_timeout(10000)
+            await context.add_init_script(f"localStorage.setItem('hassTokens', {json.dumps(json.dumps(tokens))})")
+            page, errors = await context.new_page(), []
+            page.on("pageerror", lambda e, errors=errors: errors.append(e.stack or str(e)))
+            page.on("console", lambda m, errors=errors: m.type in ("error", "warning") and errors.append(f"{m.type}: {m.text} {m.location.get('url')}"))
+            walk = Walk(hass, esp, page, n, look)
+            for part in (walk.remotes, walk.learn, walk.button, walk.signals, walk.radio):
+                try:
+                    await part()
+                except Exception:
+                    check(f"{part.__name__} could be used", False, traceback.format_exc())
+                    await page.screenshot(path=SHOTS / f"{look}-failed-{part.__name__}.png")
+                    break
+            for e in errors:
+                print("  browser:", e)
+            check("the panel has no errors", not any("rf-remotes-panel" in e or "RF:" in e for e in errors))
+            await context.close()
+        await chrome.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main(scenario))

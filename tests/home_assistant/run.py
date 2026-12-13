@@ -63,11 +63,15 @@ class Browser:
     def __init__(self, hass):
         self.hass, self.n, self.events = hass, 0, []
 
-    async def open(self):
-        import aiohttp
+    async def log_in(self):
+        """A new user's tokens: (refresh token, access token)."""
         user = await self.hass.auth.async_create_user("Test", group_ids=["system-admin"])
         refresh = await self.hass.auth.async_create_refresh_token(user, client_id=URL + "/")
-        token = self.hass.auth.async_create_access_token(refresh)
+        return refresh.token, self.hass.auth.async_create_access_token(refresh)
+
+    async def open(self):
+        import aiohttp
+        _, token = await self.log_in()
         self.session = aiohttp.ClientSession(headers={"Authorization": f"Bearer {token}"})
         self.ws = await self.session.ws_connect(URL + "/api/websocket")
         await self.ws.receive_json()
@@ -327,7 +331,7 @@ async def scenario(hass, esp):
     await ws.session.close()
 
 
-async def main():
+async def main(scenario):
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger().addHandler(Log())
     esp = Esp32()
@@ -354,4 +358,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(scenario))
