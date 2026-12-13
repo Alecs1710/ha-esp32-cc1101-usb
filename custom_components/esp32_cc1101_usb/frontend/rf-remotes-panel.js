@@ -366,7 +366,7 @@ class RfRemotesPanel extends HTMLElement {
     else if (what === "virtual") {
       this._data.virtual = data;
       if (this._tab === "virtual" && this._editing?.id && !data.some((v) => v.id === this._editing.id)) this._showRoute();
-      else if (this._tab === "virtual" && !this._editing && !this._body?.querySelector?.(".virtual-controls ha-form:active")) this._render();
+      else if (this._tab === "virtual" && !this._editing && !this._body?.querySelector?.(".virtual-controls :active")) this._render();
     }
     else if (what === "status") { this._data.status = data; this._drawStatus(); this._drawBanners(); }
     else if (what === "learning") { this._data.learning = data; if (this._learn?.listening) this._drawLearn(); }
@@ -723,8 +723,9 @@ class RfRemotesPanel extends HTMLElement {
     const top = card(field(c, "name", t("Name"), { text: {} }),
       el("div", { class: "feature-grid" },
         select(c, "type", t("Type"), Object.entries(this._virtualTypes()).map(([value, label]) => ({ value, label })), () => {
-          if (!c.type) c.type = type;
-          if (c.type !== type) { c.features = []; this._render(); }
+          if (!c.type) c.type = type; // cleared: there is always one
+          else if (c.type !== type) c.features = [];
+          this._render();
         }),
         select(c, "device", t("Attach to remote"), devices.map((d) => ({ value: d.name, label: d.name }))),
         box(c, "delay_ms", t("Delay between presses (ms)"), { min: 0, step: 1 })));

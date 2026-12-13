@@ -217,6 +217,7 @@ class Walk:
                             "cycle": "Blind - Up", "min_kelvin": 3000, "max_kelvin": 6000},
         })
         await self.hub.virtual[ident].sync({"power": True, "brightness": 4, "color_temp": 6})
+        await asyncio.sleep(0.8)  # the list is drawn again
         item = page.locator(".item-head", has_text=name)
         card = page.locator("ha-card", has=item)
         await card.scroll_into_view_if_needed()
