@@ -38,8 +38,12 @@ async def async_register_panel(
     digest = await hass.async_add_executor_job(file_digest, pathlib.Path(folder) / module)
     served = hass.data.setdefault("panel_kit_static", set())
     if static_url not in served:
-        served.add(static_url)
-        await hass.http.async_register_static_paths([StaticPathConfig(static_url, str(folder), cache_headers=False)])
+        served.add(static_url)  # before waiting: two can ask at once
+        try:
+            await hass.http.async_register_static_paths([StaticPathConfig(static_url, str(folder), cache_headers=False)])
+        except BaseException:
+            served.discard(static_url)  # so that the next try serves it
+            raise
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=url_path,

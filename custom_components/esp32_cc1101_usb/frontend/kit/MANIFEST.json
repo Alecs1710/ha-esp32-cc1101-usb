@@ -1,13 +1,13 @@
 {
   "version": "0.2.0",
   "files": {
-    "js/dialogs.js": "73fe3b366f0fcf78fc83f9eef6bd2ec09e9946339c0c870b34d889ed43b16f2c",
+    "js/dialogs.js": "c45a0ec61501cf92562e08898e0bb58da36583b24b8a1dff0bd517e8ed14a8ba",
     "js/dom.js": "5091396db7ad0aaf5783371e75fbec35349d2d5d1e58db82185ccc7806e4c3a0",
     "js/files.js": "906b365f108bec7382514c2a73416b135cffd64b0f4ab348a50deaaf6d813678",
     "js/guard.js": "c9e5938ddcb9c3f4ae4cb2e11fad8e817772c8af8968e29d756ee746992dd3cc",
     "js/index.js": "670488c24d78d5d6e0c11f4c38fc511b459113c31638d81e2d08b05c10b2b3e3",
     "js/router.js": "98cc7444cc1e0c5455ae3afacdbf34caa223d838736a06b01a641bc8e30ca904",
     "js/style.js": "d12abc2ea84a9e0af3b1dad965b59472f352d06790e98c1f0eb80b531f196fdd",
-    "py/panel_kit.py": "e85f900fe472f61b9977c16a6a80899427cdcf899957b2f5f6bf1a8ba371bfe0"
+    "py/panel_kit.py": "ae2f27a411d4107633df757e8bbb368a2b400547b51a2866bd5927bb11f6b762"
   }
 }

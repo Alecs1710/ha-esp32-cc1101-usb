@@ -7,7 +7,9 @@ import { el } from "./dom.js?v=0.2.0";
  *   closeIcon: the mdi path for the close button
  *   key:       prefix of the history-state keys (`${key}Dialog`, `${key}DialogId`), one per panel
  *   closeLabel: the close button's label, or a function that answers it (for a panel with translations)
- *   onDismiss: called each time an open dialog goes away, also when another one takes its place
+ *   onDismiss: called each time an open dialog goes away. When another one takes its place it runs inside open(), so
+ *              set what the new dialog needs after open(), not before. To open another dialog when one has been closed,
+ *              use close(after): the Back that close() takes would close one opened here
  * Call connect() in connectedCallback and disconnect() in disconnectedCallback. */
 export function createDialogs({ root, closeIcon, key = "kit", closeLabel = "Close", onDismiss = () => {} }) {
   const D = key + "Dialog", DI = key + "DialogId";
@@ -20,8 +22,8 @@ export function createDialogs({ root, closeIcon, key = "kit", closeLabel = "Clos
     onDismiss();
   };
   const dismiss = () => {
+    id = null; // first: a dialog that onDismiss opens has its own entry
     drop();
-    id = null;
   };
   /** Close the open dialog; `after` runs once it is gone (after Back has been taken, if it added an entry). */
   const close = (after) => {
