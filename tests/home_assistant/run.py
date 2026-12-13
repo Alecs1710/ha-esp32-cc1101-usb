@@ -257,9 +257,14 @@ async def scenario(hass, esp):
     entities.async_remove("button.gate_old")
     await hass.async_block_till_done()
     check("deleting the entity in Home Assistant deletes the button", "Gate - Old" not in hub.saved, list(hub.saved))
-    await ws("config/device_registry/remove_config_entry", config_entry_id=ENTRY, device_id=devices()["Gate"].id)
+    # Remotes are deleted in the RF panel, which asks first. The device page offers no Remove button.
+    check("the device page shows no Remove button", entry.supports_remove_device is False, entry.supports_remove_device)
+    refused = await fails(ws("config/device_registry/remove_config_entry", config_entry_id=ENTRY, device_id=devices()["Gate"].id))
     await hass.async_block_till_done()
-    check("deleting the device in Home Assistant deletes the remote", "Gate" not in hub.devices(), hub.devices())
+    check("and the device registry cannot delete a remote", refused and "Gate" in hub.devices(), (refused, hub.devices()))
+    await ws("rf/device/delete", device="Gate")
+    await hass.async_block_till_done()
+    check("the panel deletes the remote and its device", "Gate" not in hub.devices() and "Gate" not in devices(), hub.devices())
 
     print("signals and backup")
     for _ in range(3):

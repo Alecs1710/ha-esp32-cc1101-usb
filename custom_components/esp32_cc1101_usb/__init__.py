@@ -109,20 +109,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-async def async_remove_config_entry_device(hass: HomeAssistant, entry: ConfigEntry, device: dr.DeviceEntry) -> bool:
-    """Deleting a learned device in Home Assistant deletes its buttons too. The transceiver itself cannot be deleted."""
-    hub: RfHub | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    if hub is None or (DOMAIN, entry.entry_id) in device.identifiers:
-        return False
-    for ident, item in list(hub.virtual.items()):
-        if (DOMAIN, item.uid) in device.identifiers:
-            await hub.async_delete_virtual(ident, remove_device=False)
-    for name in hub.devices():
-        if hub.device_ident(name) in device.identifiers:
-            await hub.async_delete_device(name, registry=False)
-    return True
-
-
 async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Apply changed settings to the radio."""
     hub: RfHub = hass.data[DOMAIN][entry.entry_id]
