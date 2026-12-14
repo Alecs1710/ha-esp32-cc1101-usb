@@ -25,6 +25,8 @@ const MDI = {
 const TABS = [["remotes", "Remotes", MDI.remote], ["virtual", "Virtual devices", MDI.switch], ["signals", "Signals", MDI.signals], ["radio", "Radio", MDI.tune]];
 const PRESSES = 5; // asked for while learning
 const ENOUGH = 4; // accepted: one may have been missed
+// What a remote usually calls the one button of a part, in English and Spanish (without accents).
+const BUTTON_NAMES = { direction: /direction|direccion|revers|invers|invert/, oscillation: /oscil|swing/ };
 
 // The panel's texts are written in English where they are used; this is their Spanish.
 const ES = {
@@ -33,7 +35,7 @@ const ES = {
   "Speed": "Velocidad", "Direction": "Dirección", "Oscillation": "Oscilación", "Preset": "Preajuste",
   "Brightness": "Brillo", "Effect": "Efecto", "Value": "Valor", "Options": "Opciones",
   "Forward": "Normal", "Reverse": "Inversa", "Sync…": "Sincronizar…", "Add": "Añadir",
-  "Add {role}": "Añadir {role}", "Remove {role}": "Quitar {role}", "Ignore while off": "Ignorar cuando está apagado",
+  "Add {role}": "Añadir {role}", "“{name}” looks like its {role} button, but it is not set up yet.": "«{name}» parece su botón de {role}, pero aún no está configurado.", "Remove {role}": "Quitar {role}", "Ignore while off": "Ignorar cuando está apagado",
   "Controlled by": "Controlado por", "Direct": "Directo", "Separate buttons": "Botones separados",
   "Virtual devices": "Dispositivos virtuales", "Add virtual device": "Añadir dispositivo virtual",
   "State is estimated from what Home Assistant sends and what the ESP32 hears from remotes. If it drifts, use Sync to correct it without sending anything.": "El estado se estima a partir de lo que envía Home Assistant y lo que recibe el ESP32 de los mandos. Si se desvía, usa Sincronizar para corregirlo sin enviar nada.",
@@ -552,6 +554,24 @@ class RfRemotesPanel extends HTMLElement {
     const mapped = f.min + (value - 1) * (f.max - f.min) / Math.max(1, f.levels - 1);
     return Number(mapped.toFixed(f.role === "color_temp" ? 0 : 4)) + (f.unit ? " " + f.unit : "");
   }
+  // The button of its remotes that, by its name, belongs to a part this device does not have yet. Only if there is exactly one.
+  _buttonFor(config, role) {
+    if (!BUTTON_NAMES[role]) return undefined;
+    const used = new Set(config.features.flatMap((f) => f.control.flatMap((c) => [...Object.values(c), ...Object.values(c.buttons ?? {})])));
+    const found = this._data.devices.filter((d) => d.name === config.device || d.buttons.some((b) => used.has(b.key)))
+      .flatMap((d) => d.buttons)
+      .filter((b) => !used.has(b.key) && BUTTON_NAMES[role].test(b.name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()));
+    return found.length === 1 ? found[0] : undefined;
+  }
+  _missingParts(v) {
+    return this._roles(v.type).filter((role) => !v.config.features.some((f) => f.role === role)).map((role) => {
+      const button = this._buttonFor(v.config, role);
+      const add = () => this._do(() => this.ws("virtual/save", { replacing_id: v.id,
+        config: { ...v.config, features: [...v.config.features, this._newFeature(role, v.config)] } }), t("Saved."), this._notSaved);
+      return button && this._alert("info", t("“{name}” looks like its {role} button, but it is not set up yet.", { name: button.name, role: this._roleLabel(role).toLowerCase() }),
+        [t("Add {role}", { role: this._roleLabel(role) }), add]);
+    });
+  }
   _virtualPage() {
     const devices = this._data.virtual || [];
     return [this._virtualHelp(), !devices.length && this._alert("info", t("Add a virtual device using buttons from your remotes.")),
@@ -568,6 +588,7 @@ class RfRemotesPanel extends HTMLElement {
           sub: [this._virtualTypes()[v.type], chip(labels.join(" · ") || t("Unknown")), v.broken && chip(t("Missing button"), "warn")],
           end: this._icon(MDI.edit, t("Edit"), edit) }),
           !v.broken && this._virtualControls(v),
+          !v.broken && this._missingParts(v),
           !v.broken && el("div", { class: "virtual-footer" },
             el("ha-button", { appearance: "plain", onclick: () => this._syncVirtual(v) }, t("Sync…"))));
       })];
@@ -672,7 +693,7 @@ class RfRemotesPanel extends HTMLElement {
     const cards = this._roles(type).map((role) => {
       const f = c.features.find((item) => item.role === role), label = this._roleLabel(role);
       if (!f) return el("ha-button", { appearance: "plain", "data-add": role,
-        onclick: () => { c.features.push(this._newFeature(role)); this._render(); } }, t("Add {role}", { role: label }));
+        onclick: () => { c.features.push(this._newFeature(role, c)); this._render(); } }, t("Add {role}", { role: label }));
       return card(el("div", { class: "feature-head" }, el("strong", { text: label }),
         this._icon(MDI.delete, t("Remove {role}", { role: label }), () => {
           c.features.splice(c.features.indexOf(f), 1);
@@ -681,7 +702,7 @@ class RfRemotesPanel extends HTMLElement {
     });
     return [this._virtualHelp(), top, ...cards];
   }
-  _newFeature(role) {
+  _newFeature(role, config) {
     const kind = ["power", "direction", "oscillation"].includes(role) ? "binary"
       : ["effect", "preset"].includes(role) ? "mode" : "range";
     const f = { id: role, role, kind, ignore_when_off: ["brightness", "color_temp", "effect"].includes(role), control: [] };
@@ -693,6 +714,8 @@ class RfRemotesPanel extends HTMLElement {
     }
     const type = kind === "binary" ? "toggle" : role === "position" ? "timed" : role === "speed" || kind === "mode" ? "direct" : "steps";
     f.control.push(this._newControl(f, type));
+    const button = type === "toggle" && this._buttonFor(config, role);
+    if (button) f.control[0].button = button.key;
     return f;
   }
   _newControl(f, type) {

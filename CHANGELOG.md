@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.4.1
+
+- **Direction and oscillation are offered where they are missing.** When a remote has a button whose name says it changes the direction (or the oscillation) and its fan does not use it yet, the fan shows it under **Virtual devices**, with a button that adds it. Adding the part in the editor also fills in that button.
+
 ## 4.4.0
 
 - **Copy log** on the Signals tab copies the list as text, with the time, button, code and strength of each signal.

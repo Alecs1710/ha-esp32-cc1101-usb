@@ -206,6 +206,30 @@ class Walk:
         await page.go_back()
         await item.wait_for()
         await self.virtual_light()
+        await self.virtual_fan()
+
+    async def virtual_fan(self):
+        """A fan made before directions existed: its unused button is offered, and one click adds it to the entity."""
+        page, name = self.page, f"Ceiling fan {self.n}"
+        key = await self.hub.async_edit_button(f"{self.device} - Dim", {"command": "Cambio de Dirección"})
+        ident = await self.hub.async_save_virtual({"name": name, "type": "fan", "device": self.device, "power": {"toggle": "Fan - Light"}})
+        entity = lambda: next((s for s in self.hass.states.async_all("fan") if name in s.name), None)
+        await self.until("the fan has no direction yet", lambda: entity() and not entity().attributes["supported_features"] & 4)
+        card = page.locator("ha-card", has=page.locator(".item-head", has_text=name))
+        offer = card.locator("ha-alert ha-button")
+        await offer.wait_for()
+        await card.scroll_into_view_if_needed()
+        await self.shot("virtual-fan-offer")
+        await offer.click()
+        await self.until("the direction button is added", lambda: any(
+            f["role"] == "direction" and f["control"] == [{"type": "toggle", "button": key}] for f in self.hub.virtual[ident].config["features"]))
+        await self.until("Home Assistant's fan has a direction", lambda: entity() and entity().attributes["supported_features"] & 4)
+        row = card.locator("[data-role=direction]")
+        await row.wait_for()
+        check("it is no longer offered", await offer.count() == 0)
+        await self.shot("virtual-fan-direction")
+        await row.locator("ha-switch").click()
+        await self.until("Reverse is sent and shown", lambda: entity().attributes.get("direction") == "reverse")
 
     async def virtual_light(self):
         page = self.page

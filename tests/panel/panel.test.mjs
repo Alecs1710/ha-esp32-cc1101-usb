@@ -597,6 +597,40 @@ for (const [type, features] of Object.entries({
   });
 }
 
+test("a fan offers the unused direction button of its remote", async () => {
+  const data = overview();
+  const fan = data.devices[1];
+  fan.buttons.push(button("Fan - Cambio de Dirección"));
+  data.devices.push({ name: "Other", buttons: [button("Other - Oscillate")] });
+  const config = { type: "fan", name: "Example", delay_ms: 600, features: [powerFeature()] };
+  const v = { id: "example", name: "Example", type: "fan", config, state: {} };
+  data.virtual = [v];
+  const x = await open("virtual", { data });
+  assert.match(x.page(), /Cambio de Dirección/);
+  assert.ok(!x.find("ha-button", "Add Oscillation")); // that one is on another remote
+  await x.find("ha-button", "Add Direction").click();
+  const sent = x.last("virtual/save");
+  assert.equal(sent.replacing_id, "example");
+  assert.deepEqual([...sent.config.features.map((f) => f.role)], ["power", "direction"]);
+  const [control] = sent.config.features[1].control;
+  assert.equal(control.type + " " + control.button, "toggle Fan - Cambio de Dirección");
+  assert.equal(config.features.length, 1); // unchanged until the integration confirms it
+  x.push({ what: "virtual", data: [{ ...v, config: sent.config }] });
+  assert.ok(!x.find("ha-button", "Add Direction"));
+
+  // The editor fills it in as well.
+  const y = await open("virtual/device/example", { data: { ...data, virtual: [v] } });
+  await y.find("ha-button", "Add Direction").click();
+  assert.equal(formFor(y, "button").data.button, "Fan - Light");
+  await y.find("ha-fab", "Save").click();
+  assert.equal(y.last("virtual/save").config.features[1].control[0].button, "Fan - Cambio de Dirección");
+
+  // Two candidates: nothing is guessed.
+  fan.buttons.push(button("Fan - Reverse"));
+  const z = await open("virtual", { data });
+  assert.ok(!z.find("ha-button", "Add Direction"));
+});
+
 test("native feature rows and ordered temperature presets", async () => {
   const temp = { ...range("color_temp"), min: 3000, max: 6000, unit: "K", levels: 10 };
   temp.control.push({ type: "cycle", button: "Fan - Raw", values: [10, 6, 1] });

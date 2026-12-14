@@ -41,6 +41,7 @@ Then add the parts the device has. Every part is set up the same way:
 | Position | cover | Open and Close; add Stop and the full travel time to set any position |
 
 - Home Assistant uses the fewest presses that reach what you asked for.
+- If a remote has an unused button whose name says direction, reverse or oscillation, its fan offers to add it.
 - **Ignore while off** is for buttons that do nothing while the device is off.
 - For **Relative steps**, count both ends: if 9 presses go from lowest to highest, that is 10 levels. With a single Next button, use it as Up and turn on **Cycle back to the first level**.
 - A light or fan without an Off or Toggle button can't be turned off.
