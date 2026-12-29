@@ -247,6 +247,16 @@ class Walk:
         card = page.locator("ha-card", has=item)
         await card.scroll_into_view_if_needed()
         await self.shot("virtual-light-list")
+        # A theme's handle of 44px, at both ends and centred on the slider, must not reach any text or other control.
+        covered = await card.evaluate("""card => {
+          const box = el => el.getBoundingClientRect();
+          const others = [...card.querySelectorAll('.feature-row > span, .feature-range > span, .item, .virtual-footer')].map(box);
+          return [...card.querySelectorAll('ha-slider')].flatMap(el => {
+            const r = box(el), middle = (r.top + r.bottom) / 2;
+            return others.filter(o => o.top < middle + 22 && o.bottom > middle - 22).map(o => [middle, o.top, o.bottom]);
+          });
+        }""")
+        check("a tall slider handle covers nothing", await card.locator("ha-slider").count() == 2 and not covered, covered)
         await card.locator(".virtual-footer ha-button").click()
         dialog = page.locator(".modal")
         await dialog.locator(".feature-row").first.wait_for()

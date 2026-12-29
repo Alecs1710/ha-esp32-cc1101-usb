@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.5.1
+
+- Fixed: with themes that have a tall slider handle, such as Material You, the handle covered the names and values of a virtual device.
+
 ## 4.5.0
 
 - **Virtual devices behind a switch that cuts their power.** Choose that switch in the editor and how the device starts when its power returns. Home Assistant then follows the cuts without sending anything, and can put the device back as it was, also after a restart. `save_virtual_device` takes `power_entity`, `power_on_state`, `restore_state` and `restore_delay`; exports include them.

@@ -169,6 +169,8 @@ const STYLE = `
 .feature-range{display:contents}
 .feature-range>span{order:1}
 .feature-range>ha-slider,.feature-range>ha-form{order:2;flex:1 1 100%;min-width:0;width:100%;box-sizing:border-box}
+/* Themes can draw a handle of 44px, far outside the box of the slider itself. */
+.feature-range>ha-slider{margin:14px 6px 12px}
 .feature-range>ha-button{order:3;margin-inline-start:auto}
 .feature-actions,.feature-head,.virtual-footer,.feature-choices,.level-row,.feature-add{display:flex;align-items:center;gap:8px}
 .feature-choices,.feature-add{flex-wrap:wrap}
