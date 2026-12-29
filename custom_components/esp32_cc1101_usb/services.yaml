@@ -500,6 +500,11 @@ save_virtual_device:
       description: "Milliseconds the device needs after its power returns before it hears its remote. 2000 by default."
       selector:
         number: {min: 0, max: 600000, step: 100, mode: box, unit_of_measurement: ms}
+    ignore_cuts_below:
+      name: "Ignore cuts shorter than"
+      description: "Milliseconds without power that the device survives without restarting. After a shorter cut it is as it was. 0 by default."
+      selector:
+        number: {min: 0, max: 600000, step: 100, mode: box, unit_of_measurement: ms}
 
 delete_virtual_device:
   name: Delete virtual device

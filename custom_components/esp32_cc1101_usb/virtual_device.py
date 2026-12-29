@@ -26,6 +26,7 @@ class VirtualDevice:
         self._cancel = asyncio.Event()
         self._timer = None
         self.before = None  # the estimate from before its power was cut, only while it is cut
+        self._cut = None  # when that was, and the estimate at that moment
         self._restoring = None
         self._restore_timer = None
 
@@ -93,15 +94,22 @@ class VirtualDevice:
         self._cancel.set()
         if state.state == "off":
             # Cut again before everything was put back: that is still what has to come back.
-            before = self._restoring or self.current()
+            now, pending = self.current(), self._restoring
             self._stop_restoring()
-            self.before = before
+            self.before = pending or now
+            self._cut = (time.monotonic(), now, pending)
+            self.update(virtual.powered(self.config, now, False))
+            return
+        mains, before, cut = self.config["mains"], self.before, self._cut
+        self.before = self._cut = None
+        if cut and time.monotonic() - cut[0] < mains["ignore_ms"] / 1000:
+            # Too short for the device to notice: it is still as it was, with what was still to be put back.
+            _, state_now, self._restoring = cut
         else:
-            self._restoring = virtual.reapply(self.config, self.before)
-            self.before = None
-            if self._restoring:
-                self._restore_timer = self.hub.hass.loop.call_later(self.config["mains"]["delay_ms"] / 1000, self._restore)
-        self.update(virtual.powered(self.config, self.state, state.state == "on"))
+            state_now, self._restoring = virtual.powered(self.config, self.state, True), virtual.reapply(self.config, before)
+        if self._restoring:
+            self._restore_timer = self.hub.hass.loop.call_later(mains["delay_ms"] / 1000, self._restore)
+        self.update(state_now)
 
     def _stop_restoring(self):
         self._restoring = None

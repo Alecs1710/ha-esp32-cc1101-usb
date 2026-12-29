@@ -256,21 +256,21 @@ class TestVirtual(unittest.TestCase):
 
 
 class TestPowerSwitch(unittest.TestCase):
-    MAINS = {"entity": "switch.relay", "boots": "on", "restore": True, "delay_ms": 2000}
+    MAINS = {"entity": "switch.relay", "boots": "on", "restore": True, "delay_ms": 2000, "ignore_ms": 1500}
 
     def test_settings(self):
         buttons = {"flip", "+", "-"}
         config = v.migrate({**LIGHT, "mains": {"entity": "switch.relay"}})
-        self.assertEqual(config["mains"], {"entity": "switch.relay", "boots": "off", "restore": False, "delay_ms": 2000})
+        self.assertEqual(config["mains"], {"entity": "switch.relay", "boots": "off", "restore": False, "delay_ms": 2000, "ignore_ms": 0})
         self.assertTrue(v.valid(config, buttons, set()))
         for wrong in ({"entity": "relay"}, {"boots": "on"}, {**self.MAINS, "boots": "last"}, {**self.MAINS, "restore": 1},
-                      {**self.MAINS, "delay_ms": -1}, {**self.MAINS, "more": 1}, "switch.relay", []):
+                      {**self.MAINS, "delay_ms": -1}, {**self.MAINS, "ignore_ms": "1"}, {**self.MAINS, "more": 1}, "switch.relay", []):
             self.assertFalse(v.valid(v.migrate({**LIGHT, "mains": wrong}), buttons, set()), wrong)
         self.assertFalse(v.valid(v.migrate({**NUMBER, "mains": self.MAINS}), buttons, set()))
 
     def test_service(self):
         data = {"name": "Lamp", "type": "switch", "toggle": "button.flip"}
-        power = {"power_entity": "switch.relay", "power_on_state": "on", "restore_state": True, "restore_delay": 2000}
+        power = {"power_entity": "switch.relay", "power_on_state": "on", "restore_state": True, "restore_delay": 2000, "ignore_cuts_below": 1500}
         old = v.service_config({**data, **power}, str)
         self.assertEqual(old["mains"], self.MAINS)
         new = v.service_config({"name": "Lamp", "type": "switch", "features": old["features"], **power}, str)

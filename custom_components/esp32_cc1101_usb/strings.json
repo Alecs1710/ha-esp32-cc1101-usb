@@ -180,6 +180,10 @@
         "restore_delay": {
           "name": "Start-up time",
           "description": "Milliseconds the device needs after its power returns before it hears its remote. 2000 by default."
+        },
+        "ignore_cuts_below": {
+          "name": "Ignore cuts shorter than",
+          "description": "Milliseconds without power that the device survives without restarting. After a shorter cut it is as it was. 0 by default."
         }
       }
     },

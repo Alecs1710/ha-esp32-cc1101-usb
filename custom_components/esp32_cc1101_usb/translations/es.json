@@ -180,6 +180,10 @@
         "restore_delay": {
           "name": "Tiempo de arranque",
           "description": "Milisegundos que necesita el dispositivo tras volver la corriente para oír su mando. 2000 por defecto."
+        },
+        "ignore_cuts_below": {
+          "name": "Ignorar cortes de menos de",
+          "description": "Milisegundos sin corriente que aguanta el dispositivo sin reiniciarse. Tras un corte más corto sigue como estaba. 0 por defecto."
         }
       }
     },

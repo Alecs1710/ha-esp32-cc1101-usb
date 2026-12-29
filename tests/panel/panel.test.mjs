@@ -665,7 +665,7 @@ test("the switch that cuts the power of a virtual device", async () => {
   formFor(x, "boots").type({ boots: "on" });
   formFor(x, "restore").type({ restore: true });
   await x.find("ha-fab", "Save").click();
-  assert.equal(JSON.stringify(x.last("virtual/save").config.mains), JSON.stringify({ boots: "on", restore: true, delay_ms: 2000, entity: "switch.relay" }));
+  assert.equal(JSON.stringify(x.last("virtual/save").config.mains), JSON.stringify({ boots: "on", restore: true, delay_ms: 2000, ignore_ms: 0, entity: "switch.relay" }));
   const y = await open("virtual/device/lamp", { data: { ...overview(), virtual: [v] } });
   formFor(y, "entity").type({ entity: "switch.relay" });
   formFor(y, "entity").type({});

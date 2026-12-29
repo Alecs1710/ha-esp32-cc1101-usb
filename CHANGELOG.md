@@ -2,6 +2,7 @@
 
 ## 4.5.1
 
+- **Ignore short power cuts.** Set how long a virtual device survives without power (`ignore_cuts_below` in `save_virtual_device`). After a shorter cut it is taken to be as it was, and nothing is sent.
 - Fixed: with themes that have a tall slider handle, such as Material You, the handle covered the names and values of a virtual device.
 
 ## 4.5.0

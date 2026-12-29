@@ -45,6 +45,7 @@ const ES = {
   "When its power returns, it starts": "Cuando vuelve la corriente, arranca",
   "Then put it back as it was before": "Después, dejarlo como estaba antes",
   "Start-up time before sending (ms)": "Tiempo de arranque antes de enviar (ms)",
+  "Ignore cuts shorter than (ms)": "Ignorar cortes de menos de (ms)",
   "Controlled by": "Controlado por", "Direct": "Directo", "Separate buttons": "Botones separados",
   "Virtual devices": "Dispositivos virtuales", "Add virtual device": "Añadir dispositivo virtual",
   "State is estimated from what Home Assistant sends and what the ESP32 hears from remotes. If it drifts, use Sync to correct it without sending anything.": "El estado se estima a partir de lo que envía Home Assistant y lo que recibe el ESP32 de los mandos. Si se desvía, usa Sincronizar para corregirlo sin enviar nada.",
@@ -737,14 +738,15 @@ class RfRemotesPanel extends HTMLElement {
     const entity = field(chosen, "entity", t("Switch that cuts its power"), { entity: { domain: ["switch", "input_boolean", "light"] } }, () => {
       const shown = !!c.mains;
       if (!chosen.entity) delete c.mains;
-      else c.mains = { boots: "off", restore: false, delay_ms: 2000, ...c.mains, entity: chosen.entity };
+      else c.mains = { boots: "off", restore: false, delay_ms: 2000, ignore_ms: 0, ...c.mains, entity: chosen.entity };
       if (shown !== !!c.mains) this._render();
     });
     return [el("div", { class: "feature-head" }, el("strong", { text: t("Power switch") })),
       el("div", { class: "hint", text: t("For a device behind a switch that cuts its power. While that switch is off, the device counts as off and nothing is sent.") }),
       entity, c.mains && el("div", { class: "feature-grid" },
         select(c.mains, "boots", t("When its power returns, it starts"), [{ value: "on", label: t("On") }, { value: "off", label: t("Off") }]),
-        box(c.mains, "delay_ms", t("Start-up time before sending (ms)"), { min: 0, max: 600000, step: 100 })),
+        box(c.mains, "delay_ms", t("Start-up time before sending (ms)"), { min: 0, max: 600000, step: 100 }),
+        box(c.mains, "ignore_ms", t("Ignore cuts shorter than (ms)"), { min: 0, max: 600000, step: 100 })),
       c.mains && field(c.mains, "restore", t("Then put it back as it was before"), { boolean: {} })];
   }
   _newFeature(role, config) {

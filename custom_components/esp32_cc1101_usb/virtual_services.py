@@ -46,6 +46,7 @@ SAVE = vol.Schema({
     vol.Optional("power_on_state"): vol.In(("on", "off")),
     vol.Optional("restore_state"): cv.boolean,
     vol.Optional("restore_delay"): vol.All(_integer, vol.Range(min=0, max=600000)),
+    vol.Optional("ignore_cuts_below"): vol.All(_integer, vol.Range(min=0, max=600000)),
     vol.Optional("delay", default=600): vol.All(_integer, vol.Range(min=0)),
 })
 DELETE = vol.Schema({vol.Required("entity_id"): cv.entity_id})

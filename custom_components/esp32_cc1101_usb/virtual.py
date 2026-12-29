@@ -24,8 +24,9 @@ ROLES = {
 PRIMARY = {"fan": "speed", "light": "brightness", "number": "value"}
 BINARY = {"power": ("off", "on"), "direction": ("forward", "reverse"), "oscillation": ("off", "on")}
 MODES = ("preset", "effect")
-MAINS = {"entity", "boots", "restore", "delay_ms"}
-MAINS_FIELDS = {"power_entity": "entity", "power_on_state": "boots", "restore_state": "restore", "restore_delay": "delay_ms"}
+MAINS = {"entity", "boots", "restore", "delay_ms", "ignore_ms"}
+MAINS_FIELDS = {"power_entity": "entity", "power_on_state": "boots", "restore_state": "restore", "restore_delay": "delay_ms",
+                "ignore_cuts_below": "ignore_ms"}
 BUTTON_FIELDS = {"toggle": ("button",), "cycle": ("button",), "steps": ("up", "down"),
                  "timed": ("open", "close", "stop"), "set": ("on", "off", "forward", "reverse")}
 
@@ -109,7 +110,7 @@ def migrate(config):
         result = {k: config[k] for k in common if k in config}
         result["features"] = deepcopy(_legacy_features(config))
     if isinstance(result.get("mains"), dict):
-        result["mains"] = {"boots": "off", "restore": False, "delay_ms": 2000, **result["mains"]}
+        result["mains"] = {"boots": "off", "restore": False, "delay_ms": 2000, "ignore_ms": 0, **result["mains"]}
     for f in result["features"]:
         role = f["role"]
         f.setdefault("id", role)
@@ -189,7 +190,7 @@ def _valid_mains(config):
     entity = m.get("entity") if isinstance(m, dict) else None
     return (config["type"] in POWER and m.keys() == MAINS and isinstance(entity, str)
             and re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", entity) is not None and m["boots"] in ("on", "off")
-            and type(m["restore"]) is bool and type(m["delay_ms"]) is int and 0 <= m["delay_ms"] <= 600000)
+            and type(m["restore"]) is bool and all(type(m[k]) is int and 0 <= m[k] <= 600000 for k in ("delay_ms", "ignore_ms")))
 
 
 def powered(config, state, on):
