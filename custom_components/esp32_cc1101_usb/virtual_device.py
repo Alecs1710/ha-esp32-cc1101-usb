@@ -1,10 +1,17 @@
 """Live estimates and serialized targets, shared by the panel and entities."""
 
 import asyncio
+import logging
 import time
+
+from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_track_state_change_event
 
 from . import virtual
 from .texts import error
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class VirtualDevice:
@@ -18,6 +25,9 @@ class VirtualDevice:
         self._lock = asyncio.Lock()
         self._cancel = asyncio.Event()
         self._timer = None
+        self.before = None  # the estimate from before its power was cut, only while it is cut
+        self._restoring = None
+        self._restore_timer = None
 
     @property
     def broken(self):
@@ -32,6 +42,7 @@ class VirtualDevice:
 
     def close(self):
         self._cancel.set()
+        self._stop_restoring()
         if self._timer:
             self._timer.cancel()
             self._timer = None
@@ -53,13 +64,64 @@ class VirtualDevice:
         self.hub._changed("virtual")
 
     def press(self, key, received):
-        if self.broken:
+        if self.broken or self.before is not None:  # without power it hears nothing
             return
         state = virtual.pressed(self.config, self.state, key, time.monotonic())
         if state is not self.state:
             if received:
                 self._cancel.set()
+                self._stop_restoring()
             self.update(state)
+
+    # A switch that cuts the power of the device. Without power it is off, and it starts again in a state of its own.
+    @callback
+    def watch_power(self):
+        entity = self.config["mains"]["entity"]
+        self._power_changed(self.hub.hass.states.get(entity))
+
+        @callback
+        def changed(event):
+            self._power_changed(event.data["new_state"])
+
+        return async_track_state_change_event(self.hub.hass, [entity], changed)
+
+    @callback
+    def _power_changed(self, state):
+        """Only on and off count: a switch that is unavailable for a moment says nothing about the power."""
+        if state is None or state.state not in ("on", "off") or (state.state == "off") == (self.before is not None):
+            return
+        self._cancel.set()
+        if state.state == "off":
+            # Cut again before everything was put back: that is still what has to come back.
+            before = self._restoring or self.current()
+            self._stop_restoring()
+            self.before = before
+        else:
+            self._restoring = virtual.reapply(self.config, self.before)
+            self.before = None
+            if self._restoring:
+                self._restore_timer = self.hub.hass.loop.call_later(self.config["mains"]["delay_ms"] / 1000, self._restore)
+        self.update(virtual.powered(self.config, self.state, state.state == "on"))
+
+    def _stop_restoring(self):
+        self._restoring = None
+        if self._restore_timer:
+            self._restore_timer.cancel()
+            self._restore_timer = None
+
+    @callback
+    def _restore(self):
+        self._restore_timer = None
+        self.hub.entry.async_create_background_task(self.hub.hass, self._reapply(self._restoring), f"{self.uid} power")
+
+    async def _reapply(self, target):
+        try:
+            await self._send(target)
+        except HomeAssistantError as exc:
+            _LOGGER.warning("%s could not be put back as it was before its power was cut: %s", self.config["name"], exc)
+        finally:
+            if self._restoring is target:
+                self._restoring = None
 
     async def sync(self, state):
         try:
@@ -67,10 +129,15 @@ class VirtualDevice:
         except ValueError as exc:
             raise error(self.hub.hass, "virtual_target") from exc
         self._cancel.set()
+        self._stop_restoring()
         async with self._lock:
             self.update(state if self.config["type"] == "cover" else self.state | state)
 
     async def send(self, wanted):
+        self._stop_restoring()
+        await self._send(wanted)
+
+    async def _send(self, wanted):
         """Wake a sleeping sequence, but let any in-flight transmission finish."""
         self._cancel.set()
         cancel = self._cancel = asyncio.Event()

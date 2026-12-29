@@ -656,6 +656,24 @@ test("native feature rows and ordered temperature presets", async () => {
   assert.deepEqual([...x.last("virtual/save").config.features[1].control[1].values], [10, 1, 5]);
 });
 
+test("the switch that cuts the power of a virtual device", async () => {
+  const config = { type: "light", name: "Lamp", features: [powerFeature()] };
+  const v = { id: "lamp", name: "Lamp", type: "light", config, state: {} };
+  const x = await open("virtual/device/lamp", { data: { ...overview(), virtual: [v] } });
+  assert.ok(!formFor(x, "boots"));
+  formFor(x, "entity").type({ entity: "switch.relay" });
+  formFor(x, "boots").type({ boots: "on" });
+  formFor(x, "restore").type({ restore: true });
+  await x.find("ha-fab", "Save").click();
+  assert.equal(JSON.stringify(x.last("virtual/save").config.mains), JSON.stringify({ boots: "on", restore: true, delay_ms: 2000, entity: "switch.relay" }));
+  const y = await open("virtual/device/lamp", { data: { ...overview(), virtual: [v] } });
+  formFor(y, "entity").type({ entity: "switch.relay" });
+  formFor(y, "entity").type({});
+  assert.ok(!formFor(y, "boots"));
+  await y.find("ha-fab", "Save").click();
+  assert.equal(y.last("virtual/save").config.mains, undefined);
+});
+
 test("every text has its Spanish, with the same values in it", async () => {
   const table = Object.fromEntries([...SOURCE.slice(SOURCE.indexOf("const ES = {"), SOURCE.indexOf("let spanish")).matchAll(/"((?:[^"\\]|\\.)*)": "((?:[^"\\]|\\.)*)"/g)].map((m) => [m[1], m[2]]));
   const used = new Set([...SOURCE.matchAll(/\bt\("((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]));

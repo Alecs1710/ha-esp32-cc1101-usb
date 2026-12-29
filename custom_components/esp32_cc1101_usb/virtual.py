@@ -3,6 +3,7 @@
 Range state is a one-based level. Covers use percent so a timed move can be stopped between ticks.
 """
 
+import re
 from bisect import bisect_left, bisect_right
 from collections import deque
 from copy import deepcopy
@@ -23,6 +24,8 @@ ROLES = {
 PRIMARY = {"fan": "speed", "light": "brightness", "number": "value"}
 BINARY = {"power": ("off", "on"), "direction": ("forward", "reverse"), "oscillation": ("off", "on")}
 MODES = ("preset", "effect")
+MAINS = {"entity", "boots", "restore", "delay_ms"}
+MAINS_FIELDS = {"power_entity": "entity", "power_on_state": "boots", "restore_state": "restore", "restore_delay": "delay_ms"}
 BUTTON_FIELDS = {"toggle": ("button",), "cycle": ("button",), "steps": ("up", "down"),
                  "timed": ("open", "close", "stop"), "set": ("on", "off", "forward", "reverse")}
 
@@ -97,7 +100,7 @@ def migrate(config):
     """Canonicalize once at the storage, import and save boundaries. Never mutate the source."""
     if not isinstance(config, dict):
         raise ValueError
-    common = {"name", "type", "device", "delay_ms"}
+    common = {"name", "type", "device", "delay_ms", "mains"}
     if "features" in config:
         if config.keys() - common - {"features"}:
             raise ValueError
@@ -105,6 +108,8 @@ def migrate(config):
     else:
         result = {k: config[k] for k in common if k in config}
         result["features"] = deepcopy(_legacy_features(config))
+    if isinstance(result.get("mains"), dict):
+        result["mains"] = {"boots": "off", "restore": False, "delay_ms": 2000, **result["mains"]}
     for f in result["features"]:
         role = f["role"]
         f.setdefault("id", role)
@@ -133,9 +138,9 @@ def service_config(data, button, remote=None):
     if remote is not None:
         config["device"] = remote
     if "features" in data:
-        if data.keys() - {"type", "name", "features", "delay", "remote", "virtual_device"}:
+        if data.keys() - {"type", "name", "features", "delay", "remote", "virtual_device", *MAINS_FIELDS}:
             raise ValueError
-        config = migrate({**config, "features": data["features"]})
+        config = migrate({**config, **_mains(data), "features": data["features"]})
         for obj, key in references(config):
             if not isinstance(obj[key], str):
                 raise ValueError
@@ -143,6 +148,7 @@ def service_config(data, button, remote=None):
         return config
 
     # Legacy action fields are mapped by the same migration as old backups.
+    config.update(_mains(data))
     config.update({k: data[k] for k in ("min", "max", "unit") if k in data})
     if "travel_time" in data:
         config["travel_s"] = data["travel_time"]
@@ -165,6 +171,39 @@ def service_config(data, button, remote=None):
             temp["presets"] = data["cycle_presets"]
         config["temperature"] = temp
     return migrate(config)
+
+
+def _mains(data):
+    """The switch that powers the device. Without it the other power fields mean nothing."""
+    if "power_entity" not in data:
+        if data.keys() & MAINS_FIELDS.keys():
+            raise ValueError
+        return {}
+    return {"mains": {v: data[k] for k, v in MAINS_FIELDS.items() if k in data}}
+
+
+def _valid_mains(config):
+    m = config.get("mains")
+    if m is None:
+        return True
+    entity = m.get("entity") if isinstance(m, dict) else None
+    return (config["type"] in POWER and m.keys() == MAINS and isinstance(entity, str)
+            and re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", entity) is not None and m["boots"] in ("on", "off")
+            and type(m["restore"]) is bool and type(m["delay_ms"]) is int and 0 <= m["delay_ms"] <= 600000)
+
+
+def powered(config, state, on):
+    """The estimate after the power switch changes: nothing while cut, the device's own start-up state after."""
+    if not on:
+        return {**state, "power": False}
+    return {**state, "power": config["mains"]["boots"] == "on"}
+
+
+def reapply(config, before):
+    """The target that puts the device back as it was before the cut, or None if that is not known."""
+    if before.get("power") is None or not config["mains"]["restore"]:
+        return None
+    return dict(before) if before["power"] else {"power": False}
 
 
 def references(config):
@@ -256,6 +295,8 @@ def valid(config, buttons, devices, allow_missing=False):
         delay = config.get("delay_ms", 600)
         if type(delay) is not int or delay < 0 or ("device" in config and config["device"] not in devices):
             return False
+        if not _valid_mains(config):
+            return False
         features = config["features"]
         roles = {f["role"] for f in features}
         if not isinstance(features, list) or not roles or not roles <= set(ROLES[kind]):
@@ -268,7 +309,6 @@ def valid(config, buttons, devices, allow_missing=False):
         return all(isinstance(k, str) and k in buttons for k in keys) and len(keys) == len(set(keys))
     except (AttributeError, KeyError, TypeError, ValueError):
         return False
-
 
 
 def echo(sent, key, now):

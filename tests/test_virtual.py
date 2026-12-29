@@ -255,6 +255,43 @@ class TestVirtual(unittest.TestCase):
                 v.checked(v.migrate(LIGHT), state)
 
 
+class TestPowerSwitch(unittest.TestCase):
+    MAINS = {"entity": "switch.relay", "boots": "on", "restore": True, "delay_ms": 2000}
+
+    def test_settings(self):
+        buttons = {"flip", "+", "-"}
+        config = v.migrate({**LIGHT, "mains": {"entity": "switch.relay"}})
+        self.assertEqual(config["mains"], {"entity": "switch.relay", "boots": "off", "restore": False, "delay_ms": 2000})
+        self.assertTrue(v.valid(config, buttons, set()))
+        for wrong in ({"entity": "relay"}, {"boots": "on"}, {**self.MAINS, "boots": "last"}, {**self.MAINS, "restore": 1},
+                      {**self.MAINS, "delay_ms": -1}, {**self.MAINS, "more": 1}, "switch.relay", []):
+            self.assertFalse(v.valid(v.migrate({**LIGHT, "mains": wrong}), buttons, set()), wrong)
+        self.assertFalse(v.valid(v.migrate({**NUMBER, "mains": self.MAINS}), buttons, set()))
+
+    def test_service(self):
+        data = {"name": "Lamp", "type": "switch", "toggle": "button.flip"}
+        power = {"power_entity": "switch.relay", "power_on_state": "on", "restore_state": True, "restore_delay": 2000}
+        old = v.service_config({**data, **power}, str)
+        self.assertEqual(old["mains"], self.MAINS)
+        new = v.service_config({"name": "Lamp", "type": "switch", "features": old["features"], **power}, str)
+        self.assertEqual(new, old)
+        with self.assertRaises(ValueError):
+            v.service_config({**data, "restore_state": True}, str)
+
+    def test_cut_and_return(self):
+        config = v.migrate({**LIGHT, "mains": self.MAINS})
+        lit, dark = {"power": True, "brightness": 3}, {"power": False, "brightness": 3}
+        self.assertEqual(v.powered(config, lit, False), dark)
+        self.assertEqual(v.powered(config, dark, True), lit)
+        self.assertEqual(v.plan(config, lit, v.reapply(config, dark)), ["flip"])
+        self.assertEqual(v.plan(config, lit, v.reapply(config, lit)), [])
+        self.assertIsNone(v.reapply(config, {"brightness": 3}))
+        self.assertIsNone(v.reapply(v.migrate({**LIGHT, "mains": {"entity": "switch.relay"}}), lit))
+        fan = v.migrate({**FAN, "mains": {**self.MAINS, "boots": "off"}})
+        before = {"power": True, "speed": 2}
+        self.assertEqual(v.plan(fan, v.powered(fan, {"power": False, "speed": 2}, True), v.reapply(fan, before)), ["medium"])
+
+
 class TestFeatures(unittest.TestCase):
     def test_release_migration(self):
         fan = {"name": "Ceiling", "type": "fan", "power": {"off": "stop"},

@@ -239,6 +239,7 @@ class Walk:
             "level": {"mode": "steps", "steps": 10, "up": "Desk - On", "down": "Desk - Off"},
             "temperature": {"steps": 10, "warmer": "Fan - Power", "colder": "Gate - On",
                             "cycle": "Blind - Up", "min_kelvin": 3000, "max_kelvin": 6000},
+            "mains": {"entity": "input_boolean.relay", "boots": "on", "restore": True},
         })
         await self.hub.virtual[ident].sync({"power": True, "brightness": 4, "color_temp": 6})
         await asyncio.sleep(0.8)  # the list is drawn again
@@ -261,7 +262,11 @@ class Walk:
         await dialog.wait_for(state="detached")
         await item.click()
         await page.locator(".ordered-values").scroll_into_view_if_needed()
+        fields = await page.locator(".level-row ha-form").evaluate_all("els => els.map(el => Math.round(el.getBoundingClientRect().width))")
+        check("the fields of the presets have the same width", len(fields) == 3 and len(set(fields)) == 1, fields)
         await self.shot("virtual-light-cycle")
+        await page.locator(".virtual-form").last.scroll_into_view_if_needed()
+        await self.shot("virtual-power-switch")
         await page.go_back()
         await item.wait_for()
 

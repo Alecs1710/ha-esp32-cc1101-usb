@@ -164,6 +164,22 @@
         "delay": {
           "name": "Pausa",
           "description": "Milisegundos entre pulsaciones consecutivas."
+        },
+        "power_entity": {
+          "name": "Interruptor de corriente",
+          "description": "Interruptor que corta la corriente del dispositivo. Mientras está apagado, el dispositivo cuenta como apagado."
+        },
+        "power_on_state": {
+          "name": "Al volver la corriente",
+          "description": "Estado en el que arranca el dispositivo cuando vuelve la corriente. Apagado por defecto."
+        },
+        "restore_state": {
+          "name": "Recuperar el estado anterior",
+          "description": "Envía los botones que dejan el dispositivo como estaba antes del corte."
+        },
+        "restore_delay": {
+          "name": "Tiempo de arranque",
+          "description": "Milisegundos que necesita el dispositivo tras volver la corriente para oír su mando. 2000 por defecto."
         }
       }
     },

@@ -164,6 +164,22 @@
         "delay": {
           "name": "Delay",
           "description": "Milliseconds between consecutive button presses."
+        },
+        "power_entity": {
+          "name": "Power switch",
+          "description": "Switch that cuts the power of the device. While it is off, the device counts as off."
+        },
+        "power_on_state": {
+          "name": "When power returns",
+          "description": "State in which the device starts when its power returns. Off by default."
+        },
+        "restore_state": {
+          "name": "Put back the previous state",
+          "description": "Send the buttons that put the device back as it was before the power was cut."
+        },
+        "restore_delay": {
+          "name": "Start-up time",
+          "description": "Milliseconds the device needs after its power returns before it hears its remote. 2000 by default."
         }
       }
     },

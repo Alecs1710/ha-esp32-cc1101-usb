@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.5.0
+
+- **Virtual devices behind a switch that cuts their power.** Choose that switch in the editor and how the device starts when its power returns. Home Assistant then follows the cuts without sending anything, and can put the device back as it was, also after a restart. `save_virtual_device` takes `power_entity`, `power_on_state`, `restore_state` and `restore_delay`; exports include them.
+- **Clearer virtual devices page.** Cards side by side on wide screens, the power switch next to the name, and each slider under its name over the full width. A value that is not known says so.
+- **Clearer editor.** Buttons in columns, all fields of a cycle with the same width, and the parts you can add together.
+
 ## 4.4.1
 
 - **Direction and oscillation are offered where they are missing.** When a remote has a button whose name says it changes the direction (or the oscillation) and its fan does not use it yet, the fan shows it under **Virtual devices**, with a button that adds it. Adding the part in the editor also fills in that button.

@@ -42,7 +42,10 @@ class VirtualEntity(RestoreEntity):
 
     @property
     def extra_state_attributes(self):
-        return {"rf_estimate": {k: v for k, v in self.device.state.items() if k not in ("moving", "at")}}
+        attributes = {"rf_estimate": {k: v for k, v in self.device.state.items() if k not in ("moving", "at")}}
+        if self.device.before is not None:
+            attributes["rf_before_power_cut"] = self.device.before
+        return attributes
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -52,6 +55,11 @@ class VirtualEntity(RestoreEntity):
                 self.device.update(virtual.checked(self.device.config, last.attributes.get("rf_estimate")))
             except ValueError:
                 pass
+            before = last.attributes.get("rf_before_power_cut")
+            if isinstance(before, dict) and "mains" in self.device.config:
+                self.device.before = before
+        if "mains" in self.device.config:
+            self.async_on_remove(self.device.watch_power())
 
     async def async_will_remove_from_hass(self):
         self.device.close()

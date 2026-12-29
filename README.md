@@ -97,6 +97,7 @@ Use these actions in automations, scripts or **Developer tools → Actions**. Ch
 
   Other controls: `{ type: steps, up, down, wrap }`, `{ type: cycle, button, values: [10, 6, 1] }`. Presets and effects also need `options`, a list of names.
 - For a light, add `warmer`, `colder` and/or `cycle` button entity IDs to `save_virtual_device`. Set `temperature_steps` independently of brightness, and optionally supply `cycle_presets` as a list such as `[10, 6, 1]`, `min_kelvin` and `max_kelvin`.
+- **A device behind a switch that cuts its power**, such as a relay: choose it under **Power switch** in the editor, or add `power_entity` to `save_virtual_device`. While it is off, the device counts as off and nothing is sent. When it turns on, the device takes the state in `power_on_state` (`"on"` or `"off"`). With `restore_state: true` it is then put back as it was, after `restore_delay` milliseconds (2000 by default). The brightness, speed and temperature are assumed to survive the cut.
 - **`sync_virtual_device`** takes `entity_id` and `state` with a value for each part, for example `{ power: true, speed: 3, direction: reverse }`, or one or more of `"on"`, `level`, `color_temp_kelvin` or `position`. Level 1 is the lowest setting, including for a number. Color temperature is rounded to the nearest level. Position is a percentage from 0 to 100. Sync sends no signal.
 - **`delete_virtual_device`** takes `entity_id` and removes the virtual device and its entity. The saved RF buttons remain available.
 

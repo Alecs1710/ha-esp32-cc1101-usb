@@ -20,6 +20,8 @@ const MDI = {
   save: "M15,9H5V5H15M12,19A3,3 0 0,1 9,16A3,3 0 0,1 12,13A3,3 0 0,1 15,16A3,3 0 0,1 12,19M17,3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V7L17,3Z",
   edit: "M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z",
   delete: "M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z",
+  up: "M13,20H11V8L5.5,13.5L4.08,12.08L12,4.16L19.92,12.08L18.5,13.5L13,8V20Z",
+  down: "M11,4H13V16L18.5,10.5L19.92,11.92L12,19.84L4.08,11.92L5.5,10.5L11,16V4Z",
   close: "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z",
 };
 const TABS = [["remotes", "Remotes", MDI.remote], ["virtual", "Virtual devices", MDI.switch], ["signals", "Signals", MDI.signals], ["radio", "Radio", MDI.tune]];
@@ -36,6 +38,13 @@ const ES = {
   "Brightness": "Brillo", "Effect": "Efecto", "Value": "Valor", "Options": "Opciones",
   "Forward": "Normal", "Reverse": "Inversa", "Sync…": "Sincronizar…", "Add": "Añadir",
   "Add {role}": "Añadir {role}", "“{name}” looks like its {role} button, but it is not set up yet.": "«{name}» parece su botón de {role}, pero aún no está configurado.", "Remove {role}": "Quitar {role}", "Ignore while off": "Ignorar cuando está apagado",
+  "Add a part": "Añadir una parte",
+  "Power switch": "Interruptor de corriente",
+  "For a device behind a switch that cuts its power. While that switch is off, the device counts as off and nothing is sent.": "Para un dispositivo detrás de un interruptor que le corta la corriente. Mientras está apagado, el dispositivo cuenta como apagado y no se envía nada.",
+  "Switch that cuts its power": "Interruptor que le corta la corriente",
+  "When its power returns, it starts": "Cuando vuelve la corriente, arranca",
+  "Then put it back as it was before": "Después, dejarlo como estaba antes",
+  "Start-up time before sending (ms)": "Tiempo de arranque antes de enviar (ms)",
   "Controlled by": "Controlado por", "Direct": "Directo", "Separate buttons": "Botones separados",
   "Virtual devices": "Dispositivos virtuales", "Add virtual device": "Añadir dispositivo virtual",
   "State is estimated from what Home Assistant sends and what the ESP32 hears from remotes. If it drifts, use Sync to correct it without sending anything.": "El estado se estima a partir de lo que envía Home Assistant y lo que recibe el ESP32 de los mandos. Si se desvía, usa Sincronizar para corregirlo sin enviar nada.",
@@ -145,23 +154,33 @@ const fmtTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit",
 
 const STYLE = `
 .virtual-form,.virtual-controls,.ordered-values{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
-.virtual-controls{padding:16px}
+.virtual-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,400px),1fr));gap:16px;align-items:start}
+.virtual-list ha-card{margin:0;min-width:0}
+.virtual-list ha-alert{margin:0 16px 12px}
+.virtual-list .item-end{gap:4px}
+.virtual-controls{padding:4px 16px 16px}
 .modal .virtual-controls{padding:8px 0}
-.feature-row,.feature-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);align-items:center;gap:16px}
-.feature-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
-.feature-row>*,.feature-grid>*,.virtual-form ha-form{min-width:0}
-.feature-range,.feature-actions,.feature-head,.virtual-footer,.feature-choices,.level-row{display:flex;align-items:center;gap:8px}
-.feature-choices,.feature-range{flex-wrap:wrap}
-.feature-actions,.virtual-footer{justify-content:flex-end}
+.feature-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 16px;min-height:40px}
+.feature-row>span{flex:none}
+.feature-row>ha-form{flex:0 1 220px;min-width:0}
+.feature-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));align-items:start;gap:16px}
+.feature-grid>*,.virtual-form ha-form{min-width:0}
+/* The name and its value above, the slider below over the full width. */
+.feature-range{display:contents}
+.feature-range>span{order:1}
+.feature-range>ha-slider,.feature-range>ha-form{order:2;flex:1 1 100%;min-width:0;width:100%;box-sizing:border-box}
+.feature-range>ha-button{order:3;margin-inline-start:auto}
+.feature-actions,.feature-head,.virtual-footer,.feature-choices,.level-row,.feature-add{display:flex;align-items:center;gap:8px}
+.feature-choices,.feature-add{flex-wrap:wrap}
+.feature-choices span,.feature-add span{flex-basis:100%;color:var(--secondary-text-color);font-size:14px}
 .feature-head{justify-content:space-between;font-size:18px}
-.virtual-footer{padding:0 16px 12px}
-.feature-range ha-slider,.feature-range ha-form,.level-row ha-form{min-width:0;flex:1}
+.virtual-footer{padding:4px 8px;border-top:1px solid var(--divider-color)}
 .feature-range span,.feature-actions span{color:var(--secondary-text-color);font-variant-numeric:tabular-nums}
-.ordered-values ha-button,[data-add]{justify-self:start}
-[data-add]{display:block;width:fit-content;margin-bottom:12px}
-.modal .feature-row{grid-template-columns:minmax(0,1fr);gap:8px}
-.modal .feature-actions{justify-content:flex-start}
-@media(max-width:600px){.feature-row{grid-template-columns:minmax(0,1fr);gap:8px}.feature-actions{justify-content:flex-start}.level-row{gap:0}}
+.level-row{gap:0}
+.level-row ha-form{min-width:0;flex:1}
+.ordered-values{gap:8px}
+.ordered-values ha-button{justify-self:start}
+.feature-add{margin:0 4px 16px}
 :host{display:block;height:100vh;height:100dvh;--c-surface:var(--ha-card-background,var(--card-background-color,#fff));--c-outline:var(--outline-color,var(--divider-color));--c-tint:color-mix(in srgb,var(--primary-text-color) 6%,transparent)}
 hass-tabs-subpage{height:100%}
 .toolbar-icons{display:flex;align-items:center}
@@ -447,7 +466,7 @@ class RfRemotesPanel extends HTMLElement {
 
   // ---------------------------------------------------------------- building blocks
   _follow(e) { this._live.add(e); return e; }
-  _icon(path, label, onclick) { return el("ha-icon-button", { ".path": path, ".label": label, title: label, onclick }); }
+  _icon(path, label, onclick, disabled = false) { return el("ha-icon-button", { ".path": path, ".label": label, title: label, ".disabled": disabled, onclick }); }
   _alert(type, text, action) {
     return el("ha-alert", { "alert-type": type }, text, action ? el("div", { class: "alert-action" }, el("ha-button", { size: "s", onclick: action[1] }, action[0])) : null);
   }
@@ -574,25 +593,25 @@ class RfRemotesPanel extends HTMLElement {
   }
   _virtualPage() {
     const devices = this._data.virtual || [];
-    return [this._virtualHelp(), !devices.length && this._alert("info", t("Add a virtual device using buttons from your remotes.")),
-      ...devices.map((v) => {
-        const labels = [];
-        if (v.state.power != null) labels.push(v.state.power ? t("On") : t("Off"));
-        for (const f of v.config.features) {
-          const value = v.state[f.role];
-          if (value != null && f.kind === "range") labels.push(this._rangeText(f, value));
-          if (value != null && f.kind === "mode") labels.push(value);
-        }
-        const edit = () => this._editVirtual(v);
-        return el("ha-card", {}, this._item({ icon: MDI[v.type], head: v.name, onclick: edit,
-          sub: [this._virtualTypes()[v.type], chip(labels.join(" · ") || t("Unknown")), v.broken && chip(t("Missing button"), "warn")],
-          end: this._icon(MDI.edit, t("Edit"), edit) }),
-          !v.broken && this._virtualControls(v),
-          !v.broken && this._missingParts(v),
-          !v.broken && el("div", { class: "virtual-footer" },
-            el("ha-button", { appearance: "plain", onclick: () => this._syncVirtual(v) }, t("Sync…"))));
-      })];
+    if (!devices.length) return [this._virtualHelp(), this._alert("info", t("Add a virtual device using buttons from your remotes."))];
+    return [this._virtualHelp(), el("div", { class: "virtual-list" }, devices.map((v) => {
+      const { power } = v.state, edit = () => this._editVirtual(v);
+      const known = v.config.features.some((f) => v.state[f.role] != null);
+      // Its power is next to its name; the other parts have a row each.
+      const main = !v.broken && v.config.features.find((f) => f.role === "power");
+      const rest = v.config.features.filter((f) => f.role !== "power");
+      return el("ha-card", {}, this._item({ icon: MDI[v.type], head: v.name, onclick: edit,
+        sub: [this._virtualTypes()[v.type], power != null ? chip(power ? t("On") : t("Off")) : !known && chip(t("Unknown")),
+          v.broken && chip(t("Missing button"), "warn")],
+        end: [main && el("div", { "data-role": "power" }, this._featureInput(main, !!power, (on) => this._sendVirtual(v, "power", on))),
+          this._icon(MDI.edit, t("Edit"), edit)] }),
+        !v.broken && rest.length > 0 && this._virtualControls(v, null, rest),
+        !v.broken && this._missingParts(v),
+        !v.broken && el("div", { class: "virtual-footer" },
+          el("ha-button", { size: "s", appearance: "plain", onclick: () => this._syncVirtual(v) }, t("Sync…"))));
+    }))];
   }
+  _sendVirtual(v, role, value) { return this._do(() => this.ws("virtual/send", { virtual_id: v.id, state: { [role]: value } })); }
   _syncVirtual(v) {
     const draft = {};
     const save = async () => {
@@ -601,22 +620,22 @@ class RfRemotesPanel extends HTMLElement {
     this._modal(t("It's actually…"), el("p", { text: v.name }), this._virtualControls(v, draft),
       el("div", { class: "buttons" }, this._cancel(), el("ha-button", { onclick: save }, t("Sync"))));
   }
-  _virtualControls(v, draft) {
+  _virtualControls(v, draft, features = v.config.features) {
     const change = (role, value) => {
       if (draft) draft[role] = value;
-      else this._do(() => this.ws("virtual/send", { virtual_id: v.id, state: { [role]: value } }));
+      else this._sendVirtual(v, role, value);
     };
-    return el("div", { class: "virtual-controls" }, v.config.features.map((f) => {
+    return el("div", { class: "virtual-controls" }, features.map((f) => {
       const { role, kind } = f;
       const value = v.state[role] ?? (kind === "mode" ? f.options[0] : role === "direction" ? "forward"
         : kind === "binary" ? false : role === "position" ? 0 : 1);
       if (draft) draft[role] = value;
       const label = this._roleLabel(role);
       return el("div", { class: "feature-row", "data-role": role }, el("span", { text: label }),
-        this._featureInput(f, value, (next) => change(role, next), draft ? null : () => change("stop", true)));
+        this._featureInput(f, value, (next) => change(role, next), draft ? null : () => change("stop", true), draft || v.state[role] != null));
     }));
   }
-  _featureInput(f, value, change, stop) {
+  _featureInput(f, value, change, stop, known = true) {
     const { role, kind } = f, label = this._roleLabel(role);
     const fallback = (selector, initial, update) =>
       this._form([{ name: role, label: "", selector }], { [role]: initial }, (data) => {
@@ -638,7 +657,7 @@ class RfRemotesPanel extends HTMLElement {
     const position = role === "position", timed = position && f.control[0];
     const min = position ? 0 : 1, max = position ? 100 : f.levels;
     const step = position && !(timed.stop && timed.travel_s) ? 100 : 1;
-    const output = el("span", { text: this._rangeText(f, value) });
+    const output = el("span", { text: known ? this._rangeText(f, value) : t("Unknown") });
     const display = (n) => { output.textContent = this._rangeText(f, n); };
     const slider = customElements.get("ha-slider")
       ? el("ha-slider", { "aria-label": label, ".min": min, ".max": max, ".step": step, ".value": Math.round(value),
@@ -685,22 +704,46 @@ class RfRemotesPanel extends HTMLElement {
       el("div", { class: "feature-grid" },
         select(c, "type", t("Type"), Object.entries(this._virtualTypes()).map(([value, label]) => ({ value, label })), () => {
           if (!c.type) c.type = type; // cleared: there is always one
-          else if (c.type !== type) c.features = [];
+          else if (c.type !== type) {
+            c.features = [];
+            if (["cover", "number"].includes(c.type)) delete c.mains;
+          }
           this._render();
         }),
         select(c, "device", t("Attach to remote"), devices.map((d) => ({ value: d.name, label: d.name }))),
         box(c, "delay_ms", t("Delay between presses (ms)"), { min: 0, step: 1 })));
+    const missing = [];
     const cards = this._roles(type).map((role) => {
       const f = c.features.find((item) => item.role === role), label = this._roleLabel(role);
-      if (!f) return el("ha-button", { appearance: "plain", "data-add": role,
-        onclick: () => { c.features.push(this._newFeature(role, c)); this._render(); } }, t("Add {role}", { role: label }));
+      if (!f) {
+        missing.push(el("ha-button", { size: "s", appearance: "outlined", "data-add": role,
+          onclick: () => { c.features.push(this._newFeature(role, c)); this._render(); } }, t("Add {role}", { role: label })));
+        return null;
+      }
       return card(el("div", { class: "feature-head" }, el("strong", { text: label }),
         this._icon(MDI.delete, t("Remove {role}", { role: label }), () => {
           c.features.splice(c.features.indexOf(f), 1);
           this._render();
         })), ...this._featureEditor(f, { field, select, box }));
     });
-    return [this._virtualHelp(), top, ...cards];
+    return [top, ...cards, missing.length > 0 && el("div", { class: "feature-add" }, el("span", { text: t("Add a part") }), missing),
+      ["switch", "light", "fan"].includes(type) && card(...this._powerEditor(c, { field, select, box }))];
+  }
+  // The switch in front of a device: without power it is off, and it starts again in a state of its own.
+  _powerEditor(c, { field, select, box }) {
+    const chosen = { entity: c.mains?.entity };
+    const entity = field(chosen, "entity", t("Switch that cuts its power"), { entity: { domain: ["switch", "input_boolean", "light"] } }, () => {
+      const shown = !!c.mains;
+      if (!chosen.entity) delete c.mains;
+      else c.mains = { boots: "off", restore: false, delay_ms: 2000, ...c.mains, entity: chosen.entity };
+      if (shown !== !!c.mains) this._render();
+    });
+    return [el("div", { class: "feature-head" }, el("strong", { text: t("Power switch") })),
+      el("div", { class: "hint", text: t("For a device behind a switch that cuts its power. While that switch is off, the device counts as off and nothing is sent.") }),
+      entity, c.mains && el("div", { class: "feature-grid" },
+        select(c.mains, "boots", t("When its power returns, it starts"), [{ value: "on", label: t("On") }, { value: "off", label: t("Off") }]),
+        box(c.mains, "delay_ms", t("Start-up time before sending (ms)"), { min: 0, max: 600000, step: 100 })),
+      c.mains && field(c.mains, "restore", t("Then put it back as it was before"), { boolean: {} })];
   }
   _newFeature(role, config) {
     const kind = ["power", "direction", "oscillation"].includes(role) ? "binary"
@@ -729,8 +772,8 @@ class RfRemotesPanel extends HTMLElement {
     const temp = role === "color_temp", rows = [];
     if (role === "position") {
       const c = f.control[0];
-      return [select(c, "open", t("Open")), select(c, "close", t("Close")), select(c, "stop", t("Stop")),
-        box(c, "travel_s", t("Full travel (seconds)"), { min: 0.1, step: 0.1 })];
+      return [el("div", { class: "feature-grid" }, select(c, "open", t("Open")), select(c, "close", t("Close")), select(c, "stop", t("Stop")),
+        box(c, "travel_s", t("Full travel (seconds)"), { min: 0.1, step: 0.1 }))];
     }
     if (kind === "range") {
       const size = box(f, "levels", t("Number of levels"), { min: 2, max: 10000, step: 1 });
@@ -766,17 +809,18 @@ class RfRemotesPanel extends HTMLElement {
           this._render();
         } }, labels[type]);
     })));
+    const grid = (...pickers) => el("div", { class: "feature-grid" }, pickers);
     for (const c of f.control) {
       if (c.type === "toggle") rows.push(select(c, "button", t("Toggle")));
-      if (c.type === "set") rows.push(...(role === "direction"
+      if (c.type === "set") rows.push(grid(...(role === "direction"
         ? [select(c, "forward", t("Forward")), select(c, "reverse", t("Reverse"))]
-        : [select(c, "on", t("Turn on")), select(c, "off", t("Turn off"))]));
-      if (c.type === "steps") rows.push(select(c, "up", temp ? t("Colder") : t("Up")),
-        select(c, "down", temp ? t("Warmer") : t("Down")),
+        : [select(c, "on", t("Turn on")), select(c, "off", t("Turn off"))])));
+      if (c.type === "steps") rows.push(grid(select(c, "up", temp ? t("Colder") : t("Up")),
+        select(c, "down", temp ? t("Warmer") : t("Down"))),
         field(c, "wrap", t("Cycle back to the first level"), { boolean: {} }));
       if (c.type === "direct") {
         const keys = f.options ?? Array.from({ length: Math.min(f.levels, 10000) }, (_, i) => String(i + 1));
-        for (const key of keys) rows.push(select(c.buttons, key, f.options ? key : t("Level {i}", { i: key })));
+        rows.push(grid(...keys.map((key) => select(c.buttons, key, f.options ? key : t("Level {i}", { i: key })))));
       }
       if (c.type === "cycle") {
         rows.push(select(c, "button", t("Cycle")));
@@ -800,8 +844,9 @@ class RfRemotesPanel extends HTMLElement {
         : field(data, "value", String(i + 1), { text: {} }, update);
       if (!max) input.addEventListener("focusout", () => { if (value !== data.value) refresh(); });
       return el("div", { class: "level-row" }, input,
-        i > 0 && this._icon(MDI.sent, t("Move up"), () => move(i, -1)),
-        i + 1 < values.length && this._icon(MDI.received, t("Move down"), () => move(i, 1)),
+        // Always three buttons, so all fields have the same width.
+        this._icon(MDI.up, t("Move up"), () => move(i, -1), i === 0),
+        this._icon(MDI.down, t("Move down"), () => move(i, 1), i + 1 === values.length),
         this._icon(MDI.delete, t("Remove level"), () => { values.splice(i, 1); refresh(); }));
     });
     return el("div", { class: "ordered-values" }, el("strong", { text: label }), rows,

@@ -480,6 +480,26 @@ save_virtual_device:
       default: 600
       selector:
         number: {min: 0, step: 1, mode: box, unit_of_measurement: ms}
+    power_entity:
+      name: "Power switch"
+      description: "Switch that cuts the power of the device. While it is off, the device counts as off."
+      selector:
+        entity: {domain: [switch, input_boolean, light]}
+    power_on_state:
+      name: "When power returns"
+      description: "State in which the device starts when its power returns. Off by default."
+      selector:
+        select: {options: ["on", "off"]}
+    restore_state:
+      name: "Put back the previous state"
+      description: "Send the buttons that put the device back as it was before the power was cut."
+      selector:
+        boolean:
+    restore_delay:
+      name: "Start-up time"
+      description: "Milliseconds the device needs after its power returns before it hears its remote. 2000 by default."
+      selector:
+        number: {min: 0, max: 600000, step: 100, mode: box, unit_of_measurement: ms}
 
 delete_virtual_device:
   name: Delete virtual device

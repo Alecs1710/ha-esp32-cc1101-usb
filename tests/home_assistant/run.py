@@ -669,6 +669,45 @@ async def feature_devices(hass, esp, ws, codes):
     check("a partial direct mapping and a step beat five steps", sent() == [codes["Spare"], codes["Up"]], esp.sent)
 
 
+async def power_switch(hass, esp, save, eid):
+    print("power switch of a virtual device")
+    relay = "input_boolean.relay"
+    speed = lambda: hass.states.get(eid).attributes.get("percentage")
+
+    async def switch(value, wait=0.0):
+        hass.states.async_set(relay, value)
+        await hass.async_block_till_done()
+        await asyncio.sleep(wait)
+        return hass.states.get(eid).state
+
+    hass.states.async_set(relay, "on")
+    await save(virtual_device=eid, delay=20, power_entity=relay, power_on_state="off", restore_state=True, restore_delay=300)
+    await hass.services.async_call(DOMAIN, "sync_virtual_device", {"entity_id": eid, "on": True, "level": 2}, blocking=True)
+    esp.sent.clear()
+    check("a switch that is unavailable for a moment changes nothing", await switch("unavailable") == "on" and await switch("on", 0.5) == "on" and not esp.sent, esp.sent)
+    check("without power it is off, and nothing is sent", await switch("off") == "off" and not esp.sent, esp.sent)
+    check("the power returns: it starts off", await switch("on") == "off" and not esp.sent, esp.sent)
+    check("cut again while it starts", await switch("off") == "off" and await switch("on") == "off" and not esp.sent, esp.sent)
+    await asyncio.sleep(1.5)
+    check("then it is put back as it was", hass.states.get(eid).state == "on" and speed() == 66 and len(esp.sent) == 1, (hass.states.get(eid), esp.sent))
+    esp.sent.clear()
+    await switch("off")
+    check("reload without power", await hass.config_entries.async_reload(ENTRY))
+    await hass.async_block_till_done()
+    check("it is still off", hass.states.get(eid).state == "off", hass.states.get(eid))
+    await switch("on", 1.5)
+    check("a reload does not forget what to put back", hass.states.get(eid).state == "on" and len(esp.sent) == 1, (hass.states.get(eid), esp.sent))
+    esp.sent.clear()
+    await switch("off")
+    await switch("on")
+    await hass.services.async_call(DOMAIN, "sync_virtual_device", {"entity_id": eid, "on": False}, blocking=True)
+    await asyncio.sleep(0.8)
+    check("a new command replaces what was to be put back", hass.states.get(eid).state == "off" and not esp.sent, esp.sent)
+    await save(virtual_device=eid, delay=20, power_entity=relay, power_on_state="on")
+    await switch("off")
+    check("without putting it back it only starts on", await switch("on", 0.5) == "on" and not esp.sent, esp.sent)
+
+
 async def virtual_services(hass, esp, ws):
     print("virtual device actions")
     registry = er.async_get(hass)
@@ -700,6 +739,7 @@ async def virtual_services(hass, esp, ws):
           and state.attributes.get("percentage") == 100 and not esp.sent, (state, esp.sent))
     said = await fails(save(off="button.no_such_button"))
     check("an unknown button is refused", bool(said), said)
+    await power_switch(hass, esp, save, eid)
     await hass.services.async_call(DOMAIN, "delete_virtual_device", {"entity_id": eid}, blocking=True)
     await hass.async_block_till_done()
     check("delete removes the virtual entity and keeps its buttons", registry.async_get(eid) is None

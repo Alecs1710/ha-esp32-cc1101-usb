@@ -42,6 +42,10 @@ SAVE = vol.Schema({
     vol.Optional("max"): vol.Coerce(float),
     vol.Optional("unit"): cv.string,
     vol.Optional("travel_time"): vol.All(vol.Coerce(float), vol.Range(min=0, min_included=False)),
+    vol.Optional("power_entity"): cv.entity_id,
+    vol.Optional("power_on_state"): vol.In(("on", "off")),
+    vol.Optional("restore_state"): cv.boolean,
+    vol.Optional("restore_delay"): vol.All(_integer, vol.Range(min=0, max=600000)),
     vol.Optional("delay", default=600): vol.All(_integer, vol.Range(min=0)),
 })
 DELETE = vol.Schema({vol.Required("entity_id"): cv.entity_id})

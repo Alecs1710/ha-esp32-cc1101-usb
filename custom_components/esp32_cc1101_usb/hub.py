@@ -613,6 +613,8 @@ class RfHub:
             same = device.config["type"] == kind
             state = device.current()
             await self._remove_virtual(device, keep_registry=same)
+            if (config.get("mains") or {}).get("entity") != (device.config.get("mains") or {}).get("entity"):
+                device.before = None
             device.config = config
             try:
                 device.state = virtual.checked(config, state) if same else {}
