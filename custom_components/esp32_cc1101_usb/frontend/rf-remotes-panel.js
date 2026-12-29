@@ -154,7 +154,7 @@ const fmtTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit",
 
 const STYLE = `
 .virtual-form,.virtual-controls,.ordered-values{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
-.virtual-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,400px),1fr));gap:16px;align-items:start}
+.virtual-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:16px;align-items:start}
 .virtual-list ha-card{margin:0;min-width:0}
 .virtual-list ha-alert{margin:0 16px 12px}
 .virtual-list .item-end{gap:4px}

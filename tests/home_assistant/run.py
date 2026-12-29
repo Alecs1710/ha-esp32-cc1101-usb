@@ -686,6 +686,8 @@ async def power_switch(hass, esp, save, eid):
     esp.sent.clear()
     check("a switch that is unavailable for a moment changes nothing", await switch("unavailable") == "on" and await switch("on", 0.5) == "on" and not esp.sent, esp.sent)
     check("without power it is off, and nothing is sent", await switch("off") == "off" and not esp.sent, esp.sent)
+    await hass.services.async_call("fan", "set_percentage", {"entity_id": eid, "percentage": 100}, blocking=True)
+    check("a command without power is not sent", hass.states.get(eid).state == "off" and not esp.sent, esp.sent)
     check("the power returns: it starts off", await switch("on") == "off" and not esp.sent, esp.sent)
     check("cut again while it starts", await switch("off") == "off" and await switch("on") == "off" and not esp.sent, esp.sent)
     await asyncio.sleep(1.5)

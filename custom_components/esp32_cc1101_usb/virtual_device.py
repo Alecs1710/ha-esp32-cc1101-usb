@@ -142,7 +142,7 @@ class VirtualDevice:
         self._cancel.set()
         cancel = self._cancel = asyncio.Event()
         async with self._lock:
-            if cancel.is_set():
+            if cancel.is_set() or self.before is not None:  # without power it would not hear it
                 return
             config = self.config
             if self.broken:
